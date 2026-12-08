@@ -1,0 +1,215 @@
+.cow-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #fbfcfd;
+  color: #0f172a;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  user-select: none;
+}
+
+.cow-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.cow-canvas:active {
+  cursor: grabbing;
+}
+
+.cow-header {
+  position: absolute;
+  top: 18px;
+  left: 20px;
+  pointer-events: none;
+  z-index: 10;
+  max-width: 480px;
+}
+
+.cow-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+
+.cow-subtitle {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: #475569;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.cow-rcs {
+  margin-top: 8px;
+  display: inline-block;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+}
+
+.cow-back {
+  display: block;
+  margin-top: 8px;
+  pointer-events: auto;
+  font-size: 12px;
+  color: #2563eb;
+  text-decoration: none;
+}
+
+.cow-back:hover {
+  text-decoration: underline;
+}
+
+.cow-banner {
+  position: absolute;
+  bottom: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  background: rgba(180, 83, 9, 0.94);
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  color: #fffbeb;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  max-width: 520px;
+  text-align: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+
+.cow-panel {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  width: 236px;
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 12px;
+  padding: 12px;
+  z-index: 15;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cow-colorbar {
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #00008f, #0055ff, #00ffff, #55ff00, #ffff00, #ff5500, #aa0000);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+}
+
+.cow-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.cow-btn {
+  appearance: none;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  background: #f8fafc;
+  color: #0f172a;
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cow-btn:hover {
+  background: #f1f5f9;
+}
+
+.cow-btn.primary {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.cow-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cow-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #475569;
+}
+
+.cow-pills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.cow-pill {
+  appearance: none;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 6px;
+  padding: 4px 0;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cow-pill.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.cow-slider {
+  width: 100%;
+  accent-color: #0f172a;
+  cursor: pointer;
+}
+
+.cow-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #334155;
+  font-weight: 600;
+}
+
+.cow-stats {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: #64748b;
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  padding-top: 8px;
+}
+
+.cow-hint {
+  position: absolute;
+  bottom: 14px;
+  left: 20px;
+  font-size: 11.5px;
+  color: #475569;
+  pointer-events: none;
+}
