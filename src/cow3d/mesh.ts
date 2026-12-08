@@ -1,3 +1,4 @@
+import holsteinObjRaw from './assets/holstein-cow.obj?raw';
 import spotObjRaw from './assets/spot.obj?raw';
 import { MAT_GROUND, type GridSpec } from './constants';
 
@@ -78,21 +79,14 @@ function computeBounds(positions: Float32Array): TriMesh['bounds'] {
   return { minX, maxX, minY, maxY, minZ, maxZ };
 }
 
-let cachedCowMesh: TriMesh | null = null;
+let cachedHolsteinMesh: TriMesh | null = null;
+let cachedSpotMesh: TriMesh | null = null;
 
-/**
- * Loads Keenan Crane's CC0 "Spot" cow mesh (`src/cow3d/assets/spot.obj`)
- * scaled to a full-size 2.40 m cow standing on y = 0, nose facing -x.
- */
-export function loadSpotCowMesh(targetLengthM = 2.4): TriMesh {
-  if (cachedCowMesh && Math.abs(targetLengthM - 2.4) < 1e-6) {
-    return cachedCowMesh;
-  }
-
+function parseObjToMesh(objRaw: string, targetLengthM: number): TriMesh {
   const rawVerts: number[] = [];
   const rawIdx: number[] = [];
 
-  const lines = spotObjRaw.split('\n');
+  const lines = objRaw.split('\n');
   for (let l = 0; l < lines.length; l++) {
     const line = lines[l].trim();
     if (line.startsWith('v ')) {
@@ -107,7 +101,6 @@ export function loadSpotCowMesh(targetLengthM = 2.4): TriMesh {
     }
   }
 
-  // Determine raw bounds (in Spot: x = width, y = height, +z = nose, -z = tail)
   let minY = Infinity;
   let minZ = Infinity;
   let maxZ = -Infinity;
@@ -123,7 +116,7 @@ export function loadSpotCowMesh(targetLengthM = 2.4): TriMesh {
   const scale = targetLengthM / rawLen;
   const midZ = 0.5 * (minZ + maxZ);
 
-  // Rotate so nose faces -x (newX = -(z - midZ), newY = y - minY, newZ = x)
+  // Rotate so nose (+z) faces -x (left, facing incoming wave), hooves at y = 0
   const positions = new Float32Array(rawVerts.length);
   for (let i = 0; i < rawVerts.length; i += 3) {
     const rx = rawVerts[i];
@@ -134,15 +127,38 @@ export function loadSpotCowMesh(targetLengthM = 2.4): TriMesh {
     positions[i + 2] = rx * scale;
   }
 
-  // Flip triangle winding if coordinate transform changed handedness
-  // (rx, ry, rz) -> (-rz, ry, rx): det = +1 (right-handed rotation by -90 deg around Y)
   const indices = new Uint32Array(rawIdx);
   const normals = computeSmoothNormals(positions, indices);
   const bounds = computeBounds(positions);
+  return { positions, normals, indices, bounds };
+}
 
-  const mesh: TriMesh = { positions, normals, indices, bounds };
-  if (Math.abs(targetLengthM - 2.4) < 1e-6) {
-    cachedCowMesh = mesh;
+/**
+ * Loads the realistic CC0 Holstein dairy cow mesh (`src/cow3d/assets/holstein-cow.obj`,
+ * 11,941 vertices / 20,060 triangles, CC0 1.0 from 3DAssets.dev asset 29184)
+ * scaled to ~2.60 m nose-to-tail (~1.36 m at the withers), standing on y = 0, nose facing -x.
+ */
+export function loadHolsteinCowMesh(targetLengthM = 2.6): TriMesh {
+  if (cachedHolsteinMesh && Math.abs(targetLengthM - 2.6) < 1e-6) {
+    return cachedHolsteinMesh;
+  }
+  const mesh = parseObjToMesh(holsteinObjRaw, targetLengthM);
+  if (Math.abs(targetLengthM - 2.6) < 1e-6) {
+    cachedHolsteinMesh = mesh;
+  }
+  return mesh;
+}
+
+/**
+ * Loads Keenan Crane's CC0 "Spot" cow mesh (`src/cow3d/assets/spot.obj`) as fallback.
+ */
+export function loadSpotCowMesh(targetLengthM = 2.0): TriMesh {
+  if (cachedSpotMesh && Math.abs(targetLengthM - 2.0) < 1e-6) {
+    return cachedSpotMesh;
+  }
+  const mesh = parseObjToMesh(spotObjRaw, targetLengthM);
+  if (Math.abs(targetLengthM - 2.0) < 1e-6) {
+    cachedSpotMesh = mesh;
   }
   return mesh;
 }

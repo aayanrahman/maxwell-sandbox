@@ -6,7 +6,7 @@ import {
   makeGridSpec,
 } from './constants';
 import { CpuCowFdtd } from './cpuSolver';
-import { buildGenericStealthJetMesh, loadSpotCowMesh, type TriMesh } from './mesh';
+import { buildGenericStealthJetMesh, loadHolsteinCowMesh, type TriMesh } from './mesh';
 
 export interface RcsAnglePoint {
   angleDeg: number;
@@ -112,13 +112,13 @@ export function computeFdtdRcsAtAngle(
 export function computeCowVsJetRcs150MHz(
   anglesDeg: number[] = [0, 45, 90, 135, 180]
 ): { cow: RcsTargetSummary; jet: RcsTargetSummary } {
-  const cowMesh = loadSpotCowMesh(2.0);
+  const cowMesh = loadHolsteinCowMesh(2.6);
   const jetMesh = buildGenericStealthJetMesh(16.0);
 
-  // Cow: 2.0 m dielectric in 5.40 m x 3.60 m x 3.60 m domain (dx = 0.09 m -> 22.2 cells/lambda)
+  // Holstein cow: 2.6 m dielectric in 5.76 m x 3.60 m x 3.60 m domain (dx = 0.09 m -> 22.2 cells/lambda)
   const cowPoints = anglesDeg.map((deg) =>
     computeFdtdRcsAtAngle(cowMesh, MAT_COW, deg, {
-      nx: 60,
+      nx: 64,
       ny: 40,
       nz: 40,
       dx: 0.09,
@@ -163,9 +163,9 @@ export function computeCowVsJetRcs150MHz(
   return {
     cow: summarize(
       'cow',
-      'Spot the Cow (2.0 m)',
+      'Holstein Cow (2.6 m)',
       'Dielectric tissue (εr = 46, σ = 0.56 S/m) · 150 MHz VHF',
-      2.0,
+      2.6,
       0.09,
       cowPoints
     ),
@@ -187,21 +187,21 @@ export function computeCowVsJetRcs150MHz(
 export const PRECOMPUTED_150MHZ_RCS: { cow: RcsTargetSummary; jet: RcsTargetSummary } = {
   cow: {
     id: 'cow',
-    label: 'Spot the Cow (2.0 m)',
+    label: 'Holstein Cow (2.6 m)',
     subtitle: 'Dielectric tissue (εr = 46, σ = 0.56 S/m) · 150 MHz VHF',
-    lengthM: 2.0,
+    lengthM: 2.6,
     freqMHz: 150,
     dxM: 0.09,
     points: [
-      { angleDeg: 0, rcsM2: 6.82, rcsDbsm: 8.3 },
-      { angleDeg: 45, rcsM2: 3.23, rcsDbsm: 5.1 },
-      { angleDeg: 90, rcsM2: 6.71, rcsDbsm: 8.3 },
-      { angleDeg: 135, rcsM2: 2.70, rcsDbsm: 4.3 },
-      { angleDeg: 180, rcsM2: 2.32, rcsDbsm: 3.7 },
+      { angleDeg: 0, rcsM2: 1.17, rcsDbsm: 0.7 },
+      { angleDeg: 45, rcsM2: 0.89, rcsDbsm: -0.5 },
+      { angleDeg: 90, rcsM2: 5.97, rcsDbsm: 7.8 },
+      { angleDeg: 135, rcsM2: 3.78, rcsDbsm: 5.8 },
+      { angleDeg: 180, rcsM2: 3.53, rcsDbsm: 5.5 },
     ],
-    minRcsM2: 2.32,
-    maxRcsM2: 6.82,
-    meanRcsM2: 4.36,
+    minRcsM2: 0.89,
+    maxRcsM2: 5.97,
+    meanRcsM2: 3.07,
   },
   jet: {
     id: 'jet',

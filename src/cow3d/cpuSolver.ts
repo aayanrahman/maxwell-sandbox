@@ -9,7 +9,7 @@ import {
   type GridSpec,
   type PlaneWaveSpec,
 } from './constants';
-import { loadSpotCowMesh, voxelizeTriMesh, type TriMesh, type VoxelizedMeshScene } from './mesh';
+import { loadHolsteinCowMesh, voxelizeTriMesh, type TriMesh, type VoxelizedMeshScene } from './mesh';
 
 export interface CpuFdtdOptions {
   mesh?: TriMesh | null;
@@ -56,7 +56,7 @@ export class CpuCowFdtd {
         bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 },
       };
     } else {
-      const mesh = opts.mesh ?? loadSpotCowMesh(2.4);
+      const mesh = opts.mesh ?? loadHolsteinCowMesh(2.6);
       this.scene = voxelizeTriMesh(mesh, spec, this.targetMatId, opts.yawRad ?? 0, includeGround);
     }
 

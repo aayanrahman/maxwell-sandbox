@@ -1,0 +1,12 @@
+Model: Holstein Dairy Cow (Farm and Working Animals HD)
+Source: https://3dassets.dev/assets/farm-and-working-animals-hd-dairy-cow-holstein-00db2fd7
+Direct GLB: https://cdn.3dassets.dev/assets/29184/v1/model.glb
+Converted to Wavefront OBJ (geometry only, 11,941 vertices / 20,060 triangles) in:
+  src/cow3d/assets/holstein-cow.obj
+
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+To the extent possible under law, the author(s) have dedicated all copyright
+and related and neighboring rights to this model to the public domain worldwide.
+This model is distributed without any warranty.

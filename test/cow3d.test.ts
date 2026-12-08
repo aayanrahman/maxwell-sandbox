@@ -1,29 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_DX, DEFAULT_NX, DEFAULT_NY, DEFAULT_NZ, MAT_COW, MAT_PEC, makeGridSpec } from '../src/cow3d/constants';
-import { buildGenericStealthJetMesh, loadSpotCowMesh, voxelizeTriMesh } from '../src/cow3d/mesh';
+import { buildGenericStealthJetMesh, loadHolsteinCowMesh, voxelizeTriMesh } from '../src/cow3d/mesh';
 import { CpuCowFdtd } from '../src/cow3d/cpuSolver';
 import { computeCowVsJetRcs150MHz } from '../src/cow3d/rcs';
 import { CpuGrapesFdtd, makeGrapeGridSpec, voxelizeGrapesScene } from '../src/cow3d/grapesSim';
 import { Cow5gFdtd2D } from '../src/cow3d/cow5gSim';
 
-describe('Spot cow mesh & voxelizer', () => {
-  it('loads Keenan Crane CC0 Spot cow mesh and scales to ~2.4 m', () => {
-    const cow = loadSpotCowMesh(2.0);
-    expect(cow.positions.length / 3).toBeGreaterThan(2_000);
-    expect(cow.indices.length / 3).toBeGreaterThan(5_000);
+describe('Realistic CC0 Holstein cow mesh & voxelizer', () => {
+  it('loads realistic CC0 Holstein cow mesh (20k tris) and scales to ~2.6 m length / ~1.36 m withers', () => {
+    const cow = loadHolsteinCowMesh(2.6);
+    expect(cow.positions.length / 3).toBeGreaterThan(10_000);
+    expect(cow.indices.length / 3).toBeGreaterThan(18_000);
     const len = cow.bounds.maxX - cow.bounds.minX;
     const height = cow.bounds.maxY - cow.bounds.minY;
-    expect(len).toBeCloseTo(2.0, 2);
-    expect(height).toBeGreaterThan(1.5);
-    expect(height).toBeLessThan(2.1);
+    expect(len).toBeCloseTo(2.6, 2);
+    expect(height).toBeGreaterThan(1.25);
+    expect(height).toBeLessThan(1.55);
   });
 
-  it('voxelizes Spot cow at default 3.2 cm WebGPU grid resolution (160x104x104)', () => {
+  it('voxelizes Holstein cow at default 3.2 cm WebGPU grid resolution (160x104x104)', () => {
     const spec = makeGridSpec(DEFAULT_NX, DEFAULT_NY, DEFAULT_NZ, DEFAULT_DX);
-    const cow = loadSpotCowMesh(2.4);
+    const cow = loadHolsteinCowMesh(2.6);
     const scene = voxelizeTriMesh(cow, spec, MAT_COW, 0, true);
 
-    expect(scene.targetCellCount).toBeGreaterThan(20_000);
+    expect(scene.targetCellCount).toBeGreaterThan(10_000);
     expect(scene.groundCellCount).toBeGreaterThan(15_000);
   });
 
