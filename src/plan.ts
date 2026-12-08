@@ -281,7 +281,7 @@ export function sceneFromApartment(doc: ApartmentDoc, budget: number, bounds?: B
     params: {
       cellsPerLambda: fit.cellsPerLambda,
       epsR: 2.94,
-      stepsPerFrame: 4,
+      stepsPerFrame: 8,
       view: 'energy',
       steerDeg: 0,
       preset: 'wifi',
