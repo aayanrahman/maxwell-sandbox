@@ -197,6 +197,13 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     scheduleHash();
   };
 
+  const blockGesture = (e: Event) => {
+    if (e.cancelable) e.preventDefault();
+  };
+  canvas.addEventListener('touchmove', blockGesture, { passive: false });
+  canvas.addEventListener('gesturestart', blockGesture);
+  canvas.addEventListener('gesturechange', blockGesture);
+
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     demoCancelled = true;
@@ -359,7 +366,6 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     pushSources();
     toast(ui, 'Fields cleared');
   });
-  ui.plan.addEventListener('click', () => ui.planFile.click());
   ui.planFile.addEventListener('change', () => {
     const file = ui.planFile.files?.[0];
     ui.planFile.value = '';
@@ -377,17 +383,18 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       })
       .catch(() => toast(ui, 'plan failed'));
   });
-  ui.copy.addEventListener('click', async () => {
+  ui.copy.addEventListener('click', () => {
     scene.params.simTime = backend.time;
-    try {
-      const payload = await encodeScene(scene);
+    const pending = encodeScene(scene).then((payload) => {
       const url = shareHref(payload);
       history.replaceState(null, '', url);
-      await navigator.clipboard.writeText(url);
-      toast(ui, 'Link copied');
-    } catch {
-      toast(ui, 'Link is in the address bar');
-    }
+      return url;
+    });
+    // ClipboardItem takes the promise so iOS still counts this click as the
+    // user gesture after deflate finishes. execCommand covers older WebViews.
+    void copyPending(pending).then((ok) => {
+      toast(ui, ok ? 'Link copied' : 'Link is in the address bar');
+    });
   });
 
   window.addEventListener('keydown', (e) => {
@@ -399,7 +406,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   window.addEventListener('resize', () => backend.resize());
 
   applyScene(true);
-  ui.gridLabel.textContent = `${grid.width}²`;
+  ui.gridLabel.textContent = `${grid.width}² ${backend.kind}`;
 
   if (q.get('demo') === '1') startDemo(host);
 
@@ -512,8 +519,9 @@ function buildChrome(root: HTMLElement, scene: Scene) {
       <label class="slider steer-wrap">steer <b class="steer-label">0°</b>
         <input class="steer" type="range" min="-60" max="60" step="1" value="${scene.params.steerDeg}" aria-label="Array steering angle" />
       </label>
-      <button class="act plan" type="button">plan</button>
-      <input class="plan-file" type="file" accept="image/*" hidden />
+      <label class="act plan">plan
+        <input class="plan-file" type="file" accept="image/*" />
+      </label>
       <button class="act view" type="button" aria-pressed="true">heat</button>
       <button class="act pause" type="button" aria-pressed="false">pause</button>
       <button class="act clear" type="button">clear</button>
@@ -543,7 +551,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     pause: root.querySelector<HTMLButtonElement>('.pause')!,
     clear: root.querySelector<HTMLButtonElement>('.clear')!,
     copy: root.querySelector<HTMLButtonElement>('.copy')!,
-    plan: root.querySelector<HTMLButtonElement>('.plan')!,
+    plan: root.querySelector<HTMLLabelElement>('.plan')!,
     planFile: root.querySelector<HTMLInputElement>('.plan-file')!,
     blurb: root.querySelector<HTMLElement>('.blurb')!,
     fps: root.querySelector<HTMLElement>('.fps')!,
@@ -566,15 +574,79 @@ function toast(ui: { toast: HTMLElement }, text: string) {
   window.setTimeout(() => ui.toast.classList.remove('show'), 1600);
 }
 
+/**
+ * Copy text that is not ready yet. The ClipboardItem promise form keeps the
+ * user activation on Safari and Chrome. writeText and execCommand are the
+ * fallbacks for Android WebViews and older iOS.
+ */
+export async function copyPending(pending: Promise<string>): Promise<boolean> {
+  const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+  if (clip && typeof clip.write === 'function' && typeof ClipboardItem !== 'undefined') {
+    try {
+      const item = new ClipboardItem({
+        'text/plain': pending.then((url) => new Blob([url], { type: 'text/plain' })),
+      });
+      await clip.write([item]);
+      return true;
+    } catch {
+      /* the promise is still usable below */
+    }
+  }
+  let url = '';
+  try {
+    url = await pending;
+  } catch {
+    return false;
+  }
+  try {
+    if (clip && typeof clip.writeText === 'function') {
+      await clip.writeText(url);
+      return true;
+    }
+  } catch {
+    /* execCommand */
+  }
+  return execCopy(url);
+}
+
+function execCopy(text: string): boolean {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '0';
+    ta.style.width = '1px';
+    ta.style.height = '1px';
+    ta.style.padding = '0';
+    ta.style.opacity = '0';
+    ta.style.fontSize = '16px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function backendReadout(backend: MaxwellBackend) {
-  const gpu = navigator.gpu;
   document.body.dataset.backend = backend.kind;
   document.body.dataset.grid = String(backend.width);
-  if (!gpu) return;
+  const named = backend as MaxwellBackend & { deviceName?: string; floatFormat?: string };
+  if (named.deviceName) document.body.dataset.gpu = named.deviceName;
+  if (named.floatFormat) document.body.dataset.floatFormat = named.floatFormat;
+  const gpu = navigator.gpu;
+  if (backend.kind !== 'webgpu' || !gpu) return;
   gpu.requestAdapter().then((adapter) => {
     if (!adapter) return;
     const info = adapter.info;
-    document.body.dataset.gpu = [info.vendor, info.architecture, info.device].filter(Boolean).join(' ');
+    const label = [info.vendor, info.architecture, info.device].filter(Boolean).join(' ');
+    if (label) document.body.dataset.gpu = label;
   }).catch(() => {});
 }
 

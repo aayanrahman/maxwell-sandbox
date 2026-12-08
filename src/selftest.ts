@@ -1,6 +1,7 @@
 import { measureDielectricSpeed, measurePulseSpeed, measureReflection, CpuSim } from './sim/cpu';
-import { omegaFromCellsPerLambda, packMaterial, MAT_DIELECTRIC, MAT_PEC } from './sim/constants';
+import { omegaFromCellsPerLambda, packMaterial, MAT_DIELECTRIC, MAT_PEC, CONCRETE } from './sim/constants';
 import { paintRect } from './sim/paint';
+import { WebGL2Backend } from './sim/webgl2';
 import { WebGPUBackend } from './sim/webgpu';
 import type { SourceSpec } from './sim/types';
 
@@ -68,6 +69,9 @@ export async function runSelfTest(canvas: HTMLCanvasElement): Promise<void> {
   }
   lines.push(gpuNote);
 
+  const webglNote = await compareWebGL2(w, h, pml, cpu.material, [source]);
+  lines.push(webglNote);
+
   const okSpeed = speed.error < 0.02;
   const okReflect = reflection.ratio < 0.01;
   const text = lines.join('\n');
@@ -75,8 +79,69 @@ export async function runSelfTest(canvas: HTMLCanvasElement): Promise<void> {
   pre.id = 'selftest';
   pre.textContent = text;
   document.body.append(pre);
-  document.body.dataset.selftest = okSpeed && okReflect ? 'pass' : 'fail';
+  const webglFail = webglNote.includes('FAIL');
+  document.body.dataset.selftest = okSpeed && okReflect && !webglFail ? 'pass' : 'fail';
   document.body.dataset.speedError = speed.error.toFixed(5);
   document.body.dataset.reflect = reflection.ratio.toFixed(5);
+  document.body.dataset.webgl = webglNote.startsWith('webgl=unavailable')
+    ? 'unavailable'
+    : webglFail
+      ? 'fail'
+      : 'pass';
   console.log(text);
+}
+
+/**
+ * A few leapfrog steps of the WebGL2 backend against the same CPU fields.
+ * 32-bit targets should land near 2e-3 relative. Half-float is the phone
+ * path and is allowed a few percent.
+ */
+async function compareWebGL2(
+  w: number,
+  h: number,
+  pml: number,
+  material: Uint32Array,
+  sources: SourceSpec[],
+): Promise<string> {
+  const canvas = document.createElement('canvas');
+  canvas.width = 8;
+  canvas.height = 8;
+  let gl: WebGL2Backend | null = null;
+  try {
+    const cpu = new CpuSim(w, h, { pml });
+    cpu.material.set(material);
+    // A lossy slab on top of the shared pattern, so Ca/Cb conductivity is in the compare.
+    paintRect(cpu.material, w, h, 22, 18, 12, 14, packMaterial(MAT_DIELECTRIC, CONCRETE.epsR, CONCRETE.sigma));
+    cpu.sources = sources;
+    gl = WebGL2Backend.create(canvas, { width: w, height: h, pml });
+    gl.setMaterials(cpu.material);
+    gl.setSources(sources);
+    const steps = 30;
+    cpu.step(steps);
+    gl.step(steps);
+    const ez = await gl.readEz();
+    const rel = relativeError(cpu.ez, ez);
+    const limit = gl.floatFormat === 'rgba16f' ? 0.05 : 2e-3;
+    let note = `webgl ${gl.floatFormat} rel=${rel.rel.toExponential(3)} maxErr=${rel.maxErr.toExponential(3)} max=${rel.maxAbs.toExponential(3)} gpu=${gl.deviceName}`;
+    if (!(rel.maxAbs > 0) || rel.rel > limit) note += ' FAIL';
+    document.body.dataset.webglRel = rel.rel.toExponential(3);
+    document.body.dataset.floatFormat = gl.floatFormat;
+    return note;
+  } catch (err) {
+    return `webgl=unavailable ${err instanceof Error ? err.message.split('\n')[0] : err}`;
+  } finally {
+    gl?.dispose();
+    canvas.remove();
+  }
+}
+
+function relativeError(cpu: Float32Array, gpu: Float32Array): { rel: number; maxErr: number; maxAbs: number } {
+  let maxAbs = 0;
+  let maxErr = 0;
+  const n = Math.min(cpu.length, gpu.length);
+  for (let i = 0; i < n; i++) {
+    maxAbs = Math.max(maxAbs, Math.abs(cpu[i]));
+    maxErr = Math.max(maxErr, Math.abs(cpu[i] - gpu[i]));
+  }
+  return { rel: maxErr / Math.max(maxAbs, 1e-8), maxErr, maxAbs };
 }

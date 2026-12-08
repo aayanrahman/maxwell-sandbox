@@ -30,6 +30,9 @@ button, select, input { font: inherit; color: inherit; }
   cursor: crosshair;
   display: block;
   background: var(--bg);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 #sim.painting { cursor: none; }
@@ -79,7 +82,7 @@ button, select, input { font: inherit; color: inherit; }
 
 .legend {
   left: 16px;
-  bottom: 92px;
+  bottom: 118px;
   font-size: 12px;
   color: var(--dim);
 }
@@ -98,11 +101,12 @@ button, select, input { font: inherit; color: inherit; }
   padding: 8px;
   background: #050805;
   border: 1px solid var(--line);
+  touch-action: manipulation;
 }
 
 .group { display: flex; gap: 0; align-items: center; }
 
-button.tool, button.act, select.preset, button.copy {
+button.tool, .act, select.preset, button.copy {
   height: 32px;
   border-radius: 0;
   border: 1px solid var(--line);
@@ -113,13 +117,31 @@ button.tool, button.act, select.preset, button.copy {
   text-transform: lowercase;
 }
 
+label.plan {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.plan-file {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 16px;
+}
+
 button.tool[aria-pressed="true"] {
   background: var(--ink);
   color: #041004;
   border-color: var(--ink);
 }
 
-button.act:hover, button.tool:hover, select.preset:hover { border-color: var(--ink); }
+.act:hover, button.tool:hover, select.preset:hover { border-color: var(--ink); }
 
 select.preset { background: #050805; max-width: 42vw; }
 
@@ -134,7 +156,11 @@ select.preset { background: #050805; max-width: 42vw; }
 }
 .slider[hidden], #ring[hidden] { display: none !important; }
 .slider b { color: var(--ink); font-weight: 500; min-width: 3.4em; }
-.slider input[type="range"] { width: 96px; accent-color: var(--ink); }
+.slider input[type="range"] {
+  width: 96px;
+  accent-color: var(--ink);
+  touch-action: pan-x;
+}
 
 button.copy {
   margin-left: auto;
@@ -181,6 +207,53 @@ button.copy:hover { background: var(--hot); }
 @media (max-width: 720px) {
   .sub { display: none; }
   .legend { display: none; }
-  button.tool, button.act { padding: 0 8px; }
+  button.tool, .act { padding: 0 8px; }
   button.copy { margin-left: 0; }
+}
+
+/* 390px portrait: every control stays on screen, 16px type so iOS does not zoom a select. */
+@media (max-width: 480px) {
+  .hud {
+    top: max(8px, env(safe-area-inset-top));
+    left: 8px;
+    right: 76px;
+    max-width: none;
+  }
+  .mark { font-size: 16px; letter-spacing: 0.04em; }
+  .blurb { font-size: 11px; margin-top: 4px; }
+  .stats {
+    top: max(8px, env(safe-area-inset-top));
+    right: 8px;
+    font-size: 11px;
+  }
+  .toolbar {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    gap: 4px;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    max-width: 100vw;
+  }
+  .group { flex-wrap: wrap; }
+  button.tool, .act, select.preset, button.copy {
+    height: 36px;
+    padding: 0 8px;
+    font-size: 16px;
+  }
+  .slider {
+    height: 36px;
+    flex: 1 1 150px;
+    font-size: 13px;
+    gap: 4px;
+    padding: 0 2px;
+    min-width: 0;
+  }
+  .slider b { min-width: 0; }
+  .slider input[type="range"] { width: auto; flex: 1; min-width: 56px; }
+  select.preset { max-width: 46vw; font-size: 16px; }
+  button.copy { flex: 1 1 auto; text-align: center; }
+  .toast { bottom: auto; top: 72px; }
 }

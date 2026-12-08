@@ -1,8 +1,8 @@
 # Architecture
 
-This is the contract for the Maxwell sandbox. The interactive page, the CPU reference, and the WebGPU backend already follow it. A WebGL2 backend should implement the same `MaxwellBackend` interface and nothing in `src/ui.ts` should need to change except the factory noted below.
+This is the contract for the Maxwell sandbox. The interactive page, the CPU reference, the WebGPU backend, and the WebGL2 backend follow it. The UI talks only to `MaxwellBackend`. Touch, the narrow toolbar, and copy-link live in `src/ui.ts`.
 
-Owner override after the TRD: WebGL2 and touch are in v1. This tree ships the WebGPU backend, pointer input, and the interface. The WebGL2 implementation itself is a separate change that plugs in at `createMaxwellBackend`.
+Owner override after the TRD: WebGL2 and touch are in v1. `createMaxwellBackend` picks WebGPU when the adapter exists, otherwise WebGL2. `?backend=webgl2` forces the fallback. If neither context exists, the page shows the WebGPU notice.
 
 ## Units
 
@@ -161,13 +161,14 @@ interface MaxwellBackend {
 
 `RenderView` is `{ mode: 'ez' | 'energy', gain, showMaterials }`.
 
-`createMaxwellBackend(canvas, grid)` in `src/sim/create.ts` is the integration point. Today it returns `WebGPUBackend` or throws `WebGPUUnavailableError`. A WebGL2 backend should be constructed there:
+`createMaxwellBackend(canvas, grid)` in `src/sim/create.ts` is the integration point:
 
 ```ts
+if (forcedBackend() === 'webgl2') return WebGL2Backend.create(canvas, grid);
 try {
   return await WebGPUBackend.create(canvas, grid);
 } catch (err) {
-  if (err instanceof WebGPUUnavailableError) return createWebGL2Backend(canvas, grid);
+  if (isWebGPUFailure(err)) return WebGL2Backend.create(canvas, grid);
   throw err;
 }
 ```
@@ -179,7 +180,7 @@ try {
 - Material can be an `R32UI` texture if the implementation supports integer sampling, or an `RGBA8` texture with kind in R and `εr * 10` in G. Unpack to the same `Ca`, `Cb` as `caCb`.
 - Sources: a uniform array of the 48-byte record, or a small data texture. Keep the same waveforms (`src/sim/cpu.ts` `waveform`).
 - Render: a fullscreen triangle sampling the Ez texture (and the material texture) with the same colormap as `renderShader` in `src/sim/shaders.ts`. Blue is negative Ez, red is positive, magnitude adds a glow. PEC is silver with an edge highlight. Dielectric is tinted cyan in proportion to `(εr − 1) / 9`. Energy view maps `Ez²`.
-- Half resolution: call `preferHalfRes()` from `src/scene.ts` (coarse pointer, or the short side of the window under 700px). Use 512² there. `chooseGridSize` already returns 512 in that case for the WebGPU path; reuse it so both backends share a grid.
+- Grid: `chooseGridSize` / `resolveGridSize` in `src/scene.ts`. WebGPU is 1024², or 512² on a phone or a weak device. WebGL2 is 512², or 256² on a phone or a weak device. `?grid=` overrides both. The wi-fi scale stays 16 cells = 12.5 cm, so those grids are 8.0 m, 4.0 m, and 2.0 m floors (`planMetres`). A smaller grid is a smaller room, not fewer cells per wavelength.
 - `readEz` can `readPixels` into a float buffer. The self-test compares it to `CpuSim`.
 
 Do not silently change the stencil. If a GLSL limit forces a simplification (for example no CPML auxiliaries), fall back to the same first-order Mur boundary on all four sides and say so in the README. The CPU reference is the numerical spec.
@@ -235,11 +236,12 @@ Presets (`presetById`): `double-slit`, `phased-array`, `microstrip`, `reflector`
 | `?view=energy` | Open in the \|E\| view. |
 | `?steer=` | Initial steer angle. |
 | `?steps=` | Leapfrog steps per frame (1–16). |
-| `?selftest=1` | CPU speed / reflection / dielectric numbers, plus a 30-step GPU-vs-CPU compare. Result text is in `#selftest` and `document.body.dataset.selftest`. |
+| `?backend=webgl2` | Force the WebGL2 solver even when WebGPU exists. |
+| `?selftest=1` | CPU speed / reflection / dielectric numbers, plus a 30-step WebGPU-vs-CPU compare and a 30-step WebGL2-vs-CPU compare (lossy slab included). Result text is in `#selftest` and `document.body.dataset.selftest`. |
 
 ## Render
 
-`renderShader` draws one oversized triangle. It reads `ez` and `material` as read-only storage buffers (WebGPU) and writes the colormap above. Gain is inside `1 - exp(-|Ez| * gain)` so a bright source and a weak fringe both survive. A 5-tap of `|Ez|` adds the glow. The WebGL2 path should sample textures instead of storage buffers; the colors should match.
+`renderShader` draws one oversized triangle. It reads `ez` and `material` as read-only storage buffers (WebGPU) and writes the colormap above. Gain is inside `1 - exp(-|Ez| * gain)` so a bright source and a weak fringe both survive. The WebGL2 path samples the same fields as textures (`src/sim/glshaders.ts`) and uses the same phosphor, trail, and heatmap.
 
 ## Files
 
@@ -250,7 +252,9 @@ Presets (`presetById`): `double-slit`, `phased-array`, `microstrip`, `reflector`
 | `src/sim/cpu.ts` | Reference leapfrog and the speed / reflection checks |
 | `src/sim/shaders.ts` | WGSL |
 | `src/sim/webgpu.ts` | WebGPU backend |
-| `src/sim/create.ts` | Factory. WebGL2 plugs in here. |
+| `src/sim/webgl2.ts` | WebGL2 backend. Ping-pong float textures, same stencil. |
+| `src/sim/glshaders.ts` | GLSL ES 3.00 for that backend |
+| `src/sim/create.ts` | Factory. WebGPU, then WebGL2. |
 | `src/sim/types.ts` | `MaxwellBackend`, `SourceSpec`, `RenderView` |
 | `src/sim/paint.ts` | Disk / rect / polyline raster, shared by presets and brushes |
 | `src/scene.ts` | Scene type, presets, grid choice |
@@ -258,5 +262,6 @@ Presets (`presetById`): `double-slit`, `phased-array`, `microstrip`, `reflector`
 | `src/ui.ts` | Toolbar, pointer input, frame loop |
 | `src/demo.ts` | `?demo=1` |
 | `test/physics.test.ts` | Stencil, speed, reflection, codec |
+| `test/grid.test.ts` | Floor-plan metres and the WebGL2 / phone grid steps |
 
 `src/sim/cpu.ts` accepts `{ periodicY: true }` for the planar tests only. The GPU and the interactive solver are **not** periodic: both axes are CPML, and the outer Ez frame is a PEC wall.

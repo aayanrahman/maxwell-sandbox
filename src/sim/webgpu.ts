@@ -18,6 +18,8 @@ export class WebGPUBackend implements MaxwellBackend {
   readonly dx = DX;
   readonly dt = DT;
   readonly courant = COURANT;
+  /** Adapter string, filled in after create. Empty if the browser hid it. */
+  deviceName = '';
   time = 0;
 
   private readonly device: GPUDevice;
@@ -275,7 +277,7 @@ export class WebGPUBackend implements MaxwellBackend {
       primitive: { topology: 'triangle-list' },
     });
 
-    return new WebGPUBackend(
+    const backend = new WebGPUBackend(
       device,
       context,
       format,
@@ -284,6 +286,9 @@ export class WebGPUBackend implements MaxwellBackend {
       { h: hPipeline, e: ePipeline, p: pPipeline, render: renderPipeline, bg0, bgH, bgEmpty, bgE, bgP, bgRender },
       { param: paramBuf, pml: pmlBuf, ez: ezBuf, hx: hxBuf, hy: hyBuf, psiH: psiHBuf, psiE: psiEBuf, mat: matBuf, src: srcBuf, persist: persistBuf },
     );
+    const info = adapter.info;
+    backend.deviceName = [info?.vendor, info?.architecture, info?.device].filter(Boolean).join(' ');
+    return backend;
   }
 
   resize() {

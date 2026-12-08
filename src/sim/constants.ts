@@ -104,7 +104,11 @@ export function metresPerCell(): number {
   return WIFI_LAMBDA_M / WIFI_CELLS_PER_LAMBDA;
 }
 
-/** Width of a square plan that fills `cells` cells, in metres. 1024 cells is 8.0 m. */
+/**
+ * Width of a square plan that fills `cells` cells, in metres.
+ * 1024 → 8.0 m, 512 → 4.0 m, 256 → 2.0 m. Cell size does not change:
+ * 16 cells stay one 12.5 cm wavelength, so a phone grid is a smaller room.
+ */
 export function planMetres(cells: number): number {
   return cells * metresPerCell();
 }

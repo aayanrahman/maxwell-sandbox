@@ -483,25 +483,62 @@ export function presetBlurb(id: string): string {
   return PRESETS.find((p) => p.id === id)?.blurb ?? '';
 }
 
-/** Desktop laptops get 1024². A phone (coarse pointer and a short side) gets 512². */
-export function chooseGridSize(search = ''): number {
+export type GridBackend = 'webgpu' | 'webgl2';
+
+/**
+ * Interactive grid, in cells.
+ *
+ * The wi-fi scene keeps 16 cells per 12.5 cm on every size (`planMetres`),
+ * so a smaller grid is a smaller floor, not a coarser wavelength:
+ *   1024 → 8.0 m   WebGPU on a laptop
+ *   512  → 4.0 m   WebGPU on a phone, WebGL2 on a laptop
+ *   256  → 2.0 m   WebGL2 on a phone or a weak device
+ * Holding the apartment at 8 m while dropping to 256 cells would leave
+ * 2.4 GHz with 4 cells per wavelength, which does not propagate cleanly.
+ * `?grid=` still wins (multiple of 16, minimum 128).
+ */
+export function resolveGridSize(
+  search: string,
+  backend: GridBackend,
+  hints: { mobile?: boolean; weak?: boolean } = {},
+): number {
   const requested = Number(new URLSearchParams(search).get('grid'));
   if (Number.isFinite(requested) && requested >= 128) {
     return Math.max(128, Math.round(requested / 16) * 16);
   }
-  if (preferHalfRes()) return 512;
-  return 1024;
+  const tight = Boolean(hints.mobile || hints.weak);
+  if (backend === 'webgl2') return tight ? 256 : 512;
+  return tight ? 512 : 1024;
+}
+
+/** Desktop laptops get 1024² on WebGPU. Phones and WebGL2 get a smaller floor. */
+export function chooseGridSize(search = '', backend: GridBackend = 'webgpu'): number {
+  return resolveGridSize(search, backend, {
+    mobile: preferHalfRes(),
+    weak: lowPowerDevice(),
+  });
 }
 
 /**
- * Hint for a WebGL2 backend: use a 512² grid (or smaller) on phones and
- * narrow windows. The WebGPU path already does this via chooseGridSize.
+ * True on a phone (coarse pointer and a short side) or a narrow window.
+ * Both backends use this. WebGL2 then drops one more step, to 256².
  */
 export function preferHalfRes(): boolean {
   if (typeof window === 'undefined') return false;
   const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
   const shortSide = Math.min(window.innerWidth, window.innerHeight);
   return (coarse && shortSide < 900) || shortSide < 700;
+}
+
+/** Very small phones and data-saver sessions. A 4-core laptop is not this. */
+function lowPowerDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean } };
+  if (nav.connection?.saveData) return true;
+  const mem = nav.deviceMemory;
+  if (typeof mem === 'number' && mem > 0 && mem <= 2) return true;
+  const cores = nav.hardwareConcurrency ?? 8;
+  return cores > 0 && cores <= 2;
 }
 
 /** CPML depth. Kept under a fifth of the short side so a tiny self-test grid still has an interior. */
