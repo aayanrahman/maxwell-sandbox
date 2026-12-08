@@ -283,6 +283,8 @@ struct Params {
   cmap: u32,
   lo: f32,
   hi: f32,
+  smooth_radius: f32,
+  pad2: u32,
 }
 
 @group(0) @binding(0) var<storage, read> params: Params;
@@ -342,6 +344,52 @@ fn sample_persist(x: i32, y: i32) -> f32 {
   return persist[at(u32(xx), u32(yy))];
 }
 
+/**
+ * Wall-aware local spatial mean of linear |Ez|² over a disk of given radius.
+ * Spokes stop at the first non-air cell so power never bleeds across walls.
+ */
+fn sample_energy_smooth(x: i32, y: i32, radius: f32) -> f32 {
+  let center = sample_persist(x, y);
+  if (radius < 0.75) {
+    return center;
+  }
+  let dirs = array<vec2f, 12>(
+    vec2f( 1.000000,  0.000000),
+    vec2f( 0.866025,  0.500000),
+    vec2f( 0.500000,  0.866025),
+    vec2f( 0.000000,  1.000000),
+    vec2f(-0.500000,  0.866025),
+    vec2f(-0.866025,  0.500000),
+    vec2f(-1.000000,  0.000000),
+    vec2f(-0.866025, -0.500000),
+    vec2f(-0.500000, -0.866025),
+    vec2f( 0.000000, -1.000000),
+    vec2f( 0.500000, -0.866025),
+    vec2f( 0.866025, -0.500000),
+  );
+  let rings = 4;
+  let dr = radius / f32(rings);
+  let fx = f32(x);
+  let fy = f32(y);
+  var sum = center * 0.5;
+  var wsum = 0.5;
+  for (var d = 0; d < 12; d = d + 1) {
+    let dir = dirs[d];
+    for (var k = 1; k <= 4; k = k + 1) {
+      let mid = f32(k) - 0.5;
+      let r = mid * dr;
+      let sx = i32(round(fx + dir.x * r));
+      let sy = i32(round(fy + dir.y * r));
+      if ((sample_mat(sx, sy) & 0xFFu) != 0u) {
+        break;
+      }
+      sum = sum + sample_persist(sx, sy) * mid;
+      wsum = wsum + mid;
+    }
+  }
+  return sum / wsum;
+}
+
 ${WGSL_CMAP}
 
 fn wall_rgb(kind: u32) -> vec3f {
@@ -375,8 +423,9 @@ fn fs(in: VsOut) -> @location(0) vec4f {
 
   var color: vec3f;
   if (params.view_mode == 1u) {
-    // Time-averaged |Ez|² in dB, stretched across a percentile window.
-    let db = log(max(trail, 1e-20)) * 4.342944819;
+    // Time-averaged |Ez|² (locally averaged in linear power when smooth_radius > 0) in dB.
+    let avg = select(trail, sample_energy_smooth(x, y, params.smooth_radius), params.smooth_radius >= 0.75 && kind == 0u);
+    let db = log(max(avg, 1e-20)) * 4.342944819;
     let span = max(params.hi - params.lo, 1e-3);
     let t = clamp((db - params.lo) / span, 0.0, 1.0);
     if (params.cmap == 1u) {

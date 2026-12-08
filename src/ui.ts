@@ -35,6 +35,13 @@ import {
   type SceneSource,
 } from './scene';
 import { diskMean, energyExposure, errorMetrics, ezExposure, powerDb } from './metrics';
+import {
+  SteadyStateTracker,
+  isInPlanInterior,
+  planMaxDistanceCells,
+  samplePlanInteriorDb,
+  type SteadyStatus,
+} from './steady';
 import { CONCRETE, DRYWALL, DEFAULT_GAIN } from './sim/constants';
 import { distToSeg } from './sim/cpu';
 import { createMaxwellBackend } from './sim/create';
@@ -45,6 +52,12 @@ type Tool = 'air' | 'pec' | 'dielectric' | 'drywall' | 'concrete' | 'sine' | 'ga
 
 const PAINT: Tool[] = ['air', 'pec', 'dielectric', 'drywall', 'concrete'];
 const MAX_HASH = 7000;
+/**
+ * Local linear-power averaging radius in vacuum wavelengths (~0.305λ is the
+ * first zero of J1(4πR/λ), cancelling 1D standing-wave nulls while matching
+ * the ~λ/4 handset-aperture disk used for RSSI comparison).
+ */
+const SPATIAL_AVG_LAMBDA = 0.305;
 
 function wallThickness(material: WallMaterial): number {
   if (material === 'concrete') return 0.2;
@@ -124,6 +137,8 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   let exposure = { lo: -32, hi: -8, ez: 0.25 };
   let report: { offset: number; rmse: number; mae: number; spearman: number } | null = null;
   let simAtDots: number[] = [];
+  let steadyTracker: SteadyStateTracker | null = null;
+  let steadyStatus: SteadyStatus | null = null;
   let draftStart: Pt | null = null;
   let draftEnd: Pt | null = null;
   let scalePts: Pt[] = [];
@@ -198,10 +213,40 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     },
   };
 
+  const resetSteady = (startTime = 0) => {
+    report = null;
+    simAtDots = [];
+    delete document.body.dataset.offset;
+    delete document.body.dataset.rmse;
+    delete document.body.dataset.mae;
+    delete document.body.dataset.spearman;
+    document.body.dataset.steady = '0';
+    document.body.dataset.settleProgress = '0';
+    if (scene.apartment && scene.apartmentFit) {
+      const fit = scene.apartmentFit;
+      const maxDist = planMaxDistanceCells(scene.apartment, fit);
+      steadyTracker = new SteadyStateTracker(maxDist, fit.cellsPerLambda, startTime);
+      steadyStatus = {
+        settled: false,
+        phase: 'propagating',
+        progress: 0,
+        deltaDb: Number.NaN,
+        arrived: 0,
+        total: scene.apartment.measurements.filter((m) => isInPlanInterior(fit, m.x, m.y)).length,
+      };
+    } else {
+      steadyTracker = null;
+      steadyStatus = null;
+    }
+  };
+
   const applyScene = (reset: boolean) => {
     backend.setMaterials(rasterize(scene));
     backend.setSources(sourcesFromScene(scene));
-    if (reset) backend.resetFields();
+    if (reset) {
+      backend.resetFields();
+      resetSteady(0);
+    }
     ui.preset.value = PRESETS.some((p) => p.id === scene.params.preset) ? scene.params.preset : 'wifi';
     ui.freq.value = String(scene.params.cellsPerLambda);
     ui.freqLabel.textContent = `${Math.round(scene.params.cellsPerLambda)} / λ`;
@@ -550,6 +595,9 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   });
   ui.clear.addEventListener('click', () => {
     backend.resetFields();
+    resetSteady(0);
+    refreshReadout();
+    drawOverlay();
     for (const src of scene.sources) {
       if (src.kind === 'gaussian') {
         const tau = src.tau ?? scene.params.cellsPerLambda * 0.45;
@@ -725,12 +773,22 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     ui.readoutScale.textContent = `${fit.cellsPerLambda} cells/λ · ${(fit.metresPerCell * 1000).toFixed(1)} mm/cell · ${scene.apartment?.frequencyGhz ?? ''} GHz`;
     ui.readoutNote.textContent = fit.note ?? '';
     const n = scene.apartment?.measurements.length ?? 0;
+    if (steadyStatus && !steadyStatus.settled) {
+      const head =
+        steadyStatus.phase === 'propagating'
+          ? `settling · ${Math.round(steadyStatus.progress * 100)}%`
+          : Number.isFinite(steadyStatus.deltaDb)
+            ? `settling · Δ ${steadyStatus.deltaDb.toFixed(1)} dB`
+            : 'settling · checking';
+      ui.readoutErr.textContent = n ? `${head}\n${n} readings · waiting` : head;
+      return;
+    }
     if (!report || n < 2) {
-      ui.readoutErr.textContent = n ? `${n} readings` : '';
+      ui.readoutErr.textContent = n ? `steady · ${n} reading` : steadyStatus?.settled ? 'steady' : '';
       return;
     }
     const rank = Number.isFinite(report.spearman) ? report.spearman.toFixed(2) : '—';
-    ui.readoutErr.textContent = `offset ${signedDb(report.offset)} dB\nrmse ${report.rmse.toFixed(1)} · mae ${report.mae.toFixed(1)}\nrank ${rank}`;
+    ui.readoutErr.textContent = `steady · offset ${signedDb(report.offset)} dB\nrmse ${report.rmse.toFixed(1)} · mae ${report.mae.toFixed(1)}\nrank ${rank}`;
   };
 
   const activeBounds = () => {
@@ -745,7 +803,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     return scene.apartment ? planBounds(scene.apartment) : { minX: 0, minY: 0, maxX: 1, maxY: 1 };
   };
 
-  const syncApartment = (reset: boolean) => {
+  const syncApartment = (reset: boolean, fieldChanged = true) => {
     const doc = scene.apartment;
     const fit = scene.apartmentFit;
     if (!doc || !fit) return;
@@ -756,7 +814,12 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     scene.params.cellsPerLambda = fit.cellsPerLambda;
     backend.setMaterials(rasterize(scene));
     backend.setSources(sourcesFromScene(scene));
-    if (reset) backend.resetFields();
+    if (reset) {
+      backend.resetFields();
+      resetSteady(0);
+    } else if (fieldChanged) {
+      resetSteady(backend.time);
+    }
     scheduleHash();
     refreshReadout();
     drawOverlay();
@@ -838,13 +901,14 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     }
     const dots: { x: number; y: number; t: number; label: string }[] = [];
     if (doc && fit) {
+      const settled = Boolean(steadyStatus?.settled && report);
       const offset = report?.offset ?? 0;
       doc.measurements.forEach((m, i) => {
         const s = screenOfCell(metreToCell(fit, m.x, m.y));
         const sim = simAtDots[i];
-        const arrived = sim !== undefined && sim > -100 && report;
+        const arrived = settled && sim !== undefined && sim > -100;
         const simDbm = arrived ? sim + offset : null;
-        const measuredAsSim = m.rssiDbm - (report?.offset ?? 0);
+        const measuredAsSim = m.rssiDbm - offset;
         const span = Math.max(1e-3, exposure.hi - exposure.lo);
         const t = simDbm == null ? 0.55 : (measuredAsSim - exposure.lo) / span;
         const label = simDbm == null ? fmtDb(m.rssiDbm) : `${fmtDb(m.rssiDbm)} / ${fmtDb(simDbm)}`;
@@ -1002,7 +1066,8 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       void askNumber('RSSI, dBm', '-60').then((v) => {
         if (v == null || !scene.apartment) return;
         scene.apartment.measurements.push({ x: at.x, y: at.y, rssiDbm: v });
-        syncApartment(false);
+        syncApartment(false, false);
+        void sampleExposure();
       });
       return;
     }
@@ -1023,28 +1088,39 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
         exposure.hi = win.hi;
         const doc = scene.apartment;
         const fit = scene.apartmentFit;
-        if (doc && fit && doc.measurements.length) {
-          const radius = Math.max(1, fit.cellsPerLambda / 4);
+        if (doc && fit) {
+          const radius = Math.max(1, fit.cellsPerLambda * SPATIAL_AVG_LAMBDA);
           simAtDots = doc.measurements.map((m) => {
             const c = metreToCell(fit, m.x, m.y);
             return powerDb(diskMean(energy, backend.width, backend.height, c.x, c.y, radius));
           });
-          // Cells the wave has not reached sit on the log floor and would
-          // dominate the offset. Fit only the points with real power.
-          const arrived = simAtDots
-            .map((s, i) => ({ s, m: doc.measurements[i].rssiDbm }))
-            .filter((p) => p.s > -100);
-          if (arrived.length >= 2) {
+          const inBounds = doc.measurements
+            .map((m, i) => ({ m, s: simAtDots[i] }))
+            .filter((p) => isInPlanInterior(fit, p.m.x, p.m.y));
+          if (!steadyTracker) {
+            steadyTracker = new SteadyStateTracker(planMaxDistanceCells(doc, fit), fit.cellsPerLambda, 0);
+          }
+          const gridDb = samplePlanInteriorDb(energy, backend.width, backend.height, fit, doc);
+          steadyStatus = steadyTracker.update(
+            backend.time,
+            gridDb,
+            inBounds.map((p) => p.s),
+          );
+          document.body.dataset.steady = steadyStatus.settled ? '1' : '0';
+          document.body.dataset.settleProgress = steadyStatus.progress.toFixed(3);
+          document.body.dataset.arrived = String(steadyStatus.arrived);
+          if (steadyStatus.settled && inBounds.length >= 2) {
             const next = errorMetrics(
-              arrived.map((p) => p.s),
-              arrived.map((p) => p.m),
+              inBounds.map((p) => p.s),
+              inBounds.map((p) => p.m.rssiDbm),
             );
             report = next;
             document.body.dataset.offset = next.offset.toFixed(2);
             document.body.dataset.rmse = next.rmse.toFixed(2);
             document.body.dataset.mae = next.mae.toFixed(2);
             document.body.dataset.spearman = Number.isFinite(next.spearman) ? next.spearman.toFixed(3) : '';
-            document.body.dataset.arrived = String(arrived.length);
+          } else {
+            report = null;
           }
         }
       }
@@ -1114,6 +1190,8 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   const paint = () => {
     if (swapping) return;
     const energy = scene.params.view === 'energy';
+    const smoothRadius =
+      energy && scene.apartmentFit ? Math.max(1, scene.apartmentFit.cellsPerLambda * SPATIAL_AVG_LAMBDA) : 0;
     backend.render({
       mode: scene.params.view,
       gain: scene.params.gain ?? DEFAULT_GAIN,
@@ -1121,6 +1199,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       cmap: energy ? (cmapName === 'turbo' ? 1 : 0) : 2,
       lo: exposure.lo,
       hi: energy ? exposure.hi : exposure.ez,
+      smoothRadius,
     });
     drawOverlay();
   };
@@ -1128,7 +1207,12 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   backendReadout(backend);
 
   if (q.get('capture') === '1') {
-    await installCapture(q, backend, host, () => scene);
+    layoutCanvas();
+    await installCapture(q, backend, host, () => scene, {
+      sample: sampleExposure,
+      paint,
+      steady: () => steadyStatus,
+    });
     return;
   }
 
@@ -1164,7 +1248,8 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       } else backend.step(n);
     }
     frameN++;
-    if (frameN % 24 === 0) void sampleExposure();
+    const sampleEvery = Math.max(6, Math.round(96 / Math.max(1, scene.params.stepsPerFrame)));
+    if (frameN === 1 || frameN % sampleEvery === 0) void sampleExposure();
     paint();
     if (!document.body.dataset.ready) document.body.dataset.ready = '1';
     requestAnimationFrame(loop);
@@ -1401,6 +1486,11 @@ async function installCapture(
   backend: MaxwellBackend,
   host: DemoHost,
   current: () => Scene,
+  hooks?: {
+    sample: () => Promise<void>;
+    paint: () => void;
+    steady: () => SteadyStatus | null;
+  },
 ) {
   document.body.dataset.capture = '1';
   let demoT = 0;
@@ -1458,6 +1548,23 @@ async function installCapture(
     },
     setSteer(deg: number) {
       host.setSteer(deg);
+    },
+    /** Step by `n` raw FDTD steps, optionally refresh exposure/steady-state and paint. */
+    async advance(n: number, sample = true, draw = true) {
+      if (n > 0) backend.step(n);
+      if (sample && hooks) await hooks.sample();
+      if (draw && hooks) hooks.paint();
+      return {
+        time: backend.time,
+        steady: hooks?.steady() ?? null,
+      };
+    },
+    async sample() {
+      if (hooks) await hooks.sample();
+      return hooks?.steady() ?? null;
+    },
+    paint() {
+      hooks?.paint();
     },
   };
 

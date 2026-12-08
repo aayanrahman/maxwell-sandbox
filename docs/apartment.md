@@ -70,7 +70,7 @@ Free-space wavelength is c / f. The fit prefers 16 cells per that wavelength and
 
 Measurement mode: click, type an RSSI in dBm. The dot uses the same colormap as the field. The label is measured dBm, then the simulated value shifted by one global offset.
 
-The simulated number is the time average of |Ez|², in dB, averaged over a disk of about λ/4 so a standing-wave null does not own the sample. The offset is the least-squares constant that lines the simulated dB up with the measured dBm, because the router's absolute power is not known. The corner panel reports that offset, the RMSE, the mean absolute error, and the Spearman rank correlation.
+The simulated number is the time average of |Ez|², in dB, averaged over a disk of about λ/4 (0.305λ, the first Bessel zero for standing-wave nulls) so a standing-wave null does not own the sample. The heatmap displays that same wall-aware local mean of linear |Ez|² (spokes stop at walls so power does not bleed across them). The offset is the least-squares constant that lines the simulated dB up with the measured dBm, because the router's absolute power is not known. The corner panel shows `settling` while the wavefront is still crossing the plan or the running average is drifting, and reports `steady` with the offset, RMSE, mean absolute error, and Spearman rank correlation once the whole plan has converged.
 
 `example.json` is a synthetic two-bedroom with ten made-up readings. They are not a survey.
 
