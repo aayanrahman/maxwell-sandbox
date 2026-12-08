@@ -158,6 +158,18 @@ button.act {
 }
 button.act:hover, button.tool:hover, select.preset:hover { border-color: rgba(236, 234, 228, 0.28); }
 
+button.copy {
+  margin-left: auto;
+  height: 38px;
+  padding: 0 18px;
+  background: var(--amber);
+  color: #1c1308;
+  font-weight: 600;
+  border-color: transparent;
+  box-shadow: 0 0 0 1px rgba(226, 161, 90, 0.45), 0 8px 28px rgba(226, 161, 90, 0.22);
+}
+button.copy:hover { filter: brightness(1.08); border-color: transparent; }
+
 select.preset {
   background: rgba(255, 255, 255, 0.05);
   border-color: var(--line);
@@ -242,4 +254,5 @@ select.preset {
   .toolbar { border-radius: 16px; gap: 6px; }
   .slider input[type="range"] { width: 84px; }
   button.tool, button.act { padding: 0 10px; }
+  button.copy { padding: 0 16px; margin-left: 0; }
 }

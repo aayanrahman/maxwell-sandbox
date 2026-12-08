@@ -39,6 +39,7 @@ jobs:
       - name: Build
         env:
           BASE_PATH: /maxwell-sandbox/
+          SITE_URL: https://aayanrahman.github.io
         run: npm run build
 
       - name: Upload artifact

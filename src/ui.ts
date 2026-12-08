@@ -471,7 +471,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
       <button class="act view" type="button" aria-pressed="false">Ez</button>
       <button class="act pause" type="button" aria-pressed="false">Pause</button>
       <button class="act clear" type="button">Clear</button>
-      <button class="act copy" type="button">Copy link</button>
+      <button class="copy" type="button">Copy link</button>
     </div>
     <div class="toast" role="status"></div>
     `,

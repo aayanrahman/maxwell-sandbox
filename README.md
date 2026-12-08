@@ -77,7 +77,9 @@ npm run preview
 
 Two hosts, one repo: [github.com/aayanrahman/maxwell-sandbox](https://github.com/aayanrahman/maxwell-sandbox).
 
-**Vercel** (site root `/`). Connect the GitHub repo. The project is a static Vite app: build command `npm run build`, output `dist`, no `BASE_PATH`. Pushes to `main` deploy on their own.
+**Vercel** (site root `/`). Connect the GitHub repo. The project is a static Vite app: build command `npm run build`, output `dist`, no `BASE_PATH`. Set `SITE_URL` to the production origin so the share-card image is absolute (for example `https://maxwell-sandbox.vercel.app`). Without it, the card points at the Pages copy of `og.png`. Pushes to `main` deploy on their own.
+
+The launch card is `public/og.png` (1200×630). Open Graph and Twitter `summary_large_image` tags are in `index.html`. The image URL is filled in at build time from `SITE_URL` plus the Vite base.
 
 **GitHub Pages** ([aayanrahman.github.io/maxwell-sandbox/](https://aayanrahman.github.io/maxwell-sandbox/)). `.github/workflows/pages.yml` tests, builds with `BASE_PATH=/maxwell-sandbox/`, and deploys `dist/`. In the repo settings, set Pages to **GitHub Actions**.
 

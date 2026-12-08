@@ -11,8 +11,30 @@ function baseFromEnv(): string {
   return raw.endsWith('/') ? raw : `${raw}/`;
 }
 
+/**
+ * Crawlers want an absolute image URL. SITE_URL plus the Vite base covers
+ * either host. With neither set, the known Pages URL is the fallback so a
+ * default Vercel build still has a card image.
+ */
+function ogImageUrl(): string {
+  const explicit = (process.env.OG_IMAGE_URL ?? '').trim();
+  if (explicit) return explicit;
+  const site = (process.env.SITE_URL ?? '').trim().replace(/\/$/, '');
+  const path = `${baseFromEnv()}og.png`;
+  if (site) return `${site}${path.startsWith('/') ? path : `/${path}`}`;
+  return 'https://aayanrahman.github.io/maxwell-sandbox/og.png';
+}
+
 export default defineConfig({
   base: baseFromEnv(),
+  plugins: [
+    {
+      name: 'og-image',
+      transformIndexHtml(html) {
+        return html.replaceAll('%OG_IMAGE%', ogImageUrl());
+      },
+    },
+  ],
   build: {
     target: 'es2022',
     sourcemap: false,
