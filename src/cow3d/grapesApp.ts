@@ -64,7 +64,8 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
     <p class="cow-subtitle" style="color:rgba(237,241,247,0.8)">2.45 GHz 3D FDTD (λ = 12.2 cm) · Two 2.4 cm grapes (εr = 78, σ = 1.35 S/m) · Khattak et al., PNAS 2019.</p>
     <div class="cow-rcs" id="grapes-readout" style="background:rgba(15,23,42,0.85);color:#fef08a;border-color:rgba(251,191,36,0.35)">Contact-point field enhancement: 1.0× (idle)</div>
     <div style="margin-top:8px;display:flex;gap:12px;pointer-events:auto">
-      <a class="cow-back" style="margin-top:0;color:#93c5fd" href="?mode=cow">Switch to Radar Cow →</a>
+      <a class="cow-back" style="margin-top:0;color:#93c5fd" href="?mode=cow">Radar Cow</a>
+      <a class="cow-back" style="margin-top:0;color:#93c5fd" href="?mode=cow5g">Cow Blocks 5G</a>
       <a class="cow-back" style="margin-top:0;color:#94a3b8" href="./">← 2D Sandbox</a>
     </div>
   `;

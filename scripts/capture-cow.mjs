@@ -166,8 +166,9 @@ async function main() {
 
     for (let f = 0; f < TOTAL_FRAMES; f++) {
       const t = f / 30;
-      const yaw = -0.58 + Math.sin(t * 0.7) * 0.35;
-      const pitch = 0.34 + Math.sin(t * 0.5) * 0.06;
+      // Smooth 180° aspect sweep from head-on (~25°) through flank (90°) to tail (~165°)
+      const yaw = -0.45 - (f / TOTAL_FRAMES) * 2.45;
+      const pitch = 0.34 + Math.sin(t * 0.6) * 0.05;
       const dist = 4.55;
 
       const showSlice = f >= 60 && f < 120;

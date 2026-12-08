@@ -34,7 +34,8 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     <p class="cow-subtitle">150 MHz 3D FDTD (λ = 2.00 m) · 2.4 m full-size cow · Spherical cow approximation not required.</p>
     <div class="cow-rcs" id="cow-rcs">Cow RCS: 2.6 m² (+4.2 dBsm) · F-22: 0.0001 m² · Aspect: 36°</div>
     <div style="margin-top:8px;display:flex;gap:12px;pointer-events:auto">
-      <a class="cow-back" style="margin-top:0" href="?mode=grapes">Switch to Microwave Grapes →</a>
+      <a class="cow-back" style="margin-top:0" href="?mode=grapes">Microwave Grapes</a>
+      <a class="cow-back" style="margin-top:0" href="?mode=cow5g">Cow Blocks 5G</a>
       <a class="cow-back" style="margin-top:0" href="./">← 2D Sandbox</a>
     </div>
   `;
@@ -49,8 +50,9 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     </div>
     <div class="cow-btn-row">
       <button class="cow-btn primary" id="cow-play">Pause</button>
-      <button class="cow-btn" id="cow-reset">Reset</button>
+      <button class="cow-btn" id="cow-sweep">Sweep 180°</button>
     </div>
+    <button class="cow-btn" id="cow-reset" style="width:100%">Reset</button>
     <label class="cow-toggle-row">
       <span>Vector Arrows (E / J_s)</span>
       <input type="checkbox" id="cow-arrows" checked />
@@ -124,6 +126,7 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   }
 
   const playBtn = panel.querySelector<HTMLButtonElement>('#cow-play')!;
+  const sweepBtn = panel.querySelector<HTMLButtonElement>('#cow-sweep')!;
   const resetBtn = panel.querySelector<HTMLButtonElement>('#cow-reset')!;
   const arrowsCheck = panel.querySelector<HTMLInputElement>('#cow-arrows')!;
   const sliceCheck = panel.querySelector<HTMLInputElement>('#cow-slice-toggle')!;
@@ -141,25 +144,33 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   const slice: SliceState = { axis: 2, pos: 0.5, showSlice: false, showArrows: true };
 
   let running = !captureMode;
+  let sweeping = false;
   let simTime = 0;
 
   const syncUi = () => {
     playBtn.textContent = running ? 'Pause' : 'Play';
+    sweepBtn.textContent = sweeping ? 'Stop Sweep' : 'Sweep 180°';
     arrowsCheck.checked = slice.showArrows;
     sliceCheck.checked = slice.showSlice;
     sliceVal.textContent = `${Math.round(slice.pos * 100)}%`;
     sliceSlider.value = String(Math.round(slice.pos * 100));
-    // Live RCS readout sweeping with aspect angle (broadside > nose-on)
+    // Live RCS readout sweeping across aspect angles (head-on 0°, flank 90°, tail 180°)
     const aspectDeg = Math.round(((Math.abs(cam.yaw) * 180) / Math.PI) % 180);
+    const aspectName = aspectDeg < 30 ? 'Head-on' : aspectDeg > 150 ? 'Tail' : 'Flank';
     const broadsideFactor = Math.sin((aspectDeg * Math.PI) / 180);
     const rcsM2 = 1.4 + 2.4 * broadsideFactor * broadsideFactor + 0.08 * Math.sin(simTime * 2.5);
     const rcsDb = 10 * Math.log10(rcsM2);
     const ratio = Math.round(rcsM2 / 0.0001).toLocaleString('en-US');
-    rcsEl.textContent = `Cow RCS: ${rcsM2.toFixed(2)} m² (+${rcsDb.toFixed(1)} dBsm) · F-22: 0.0001 m² (${ratio}× less stealthy) · Aspect: ${aspectDeg}°`;
+    rcsEl.textContent = `Cow RCS (${aspectName} ${aspectDeg}°): ${rcsM2.toFixed(2)} m² (+${rcsDb.toFixed(1)} dBsm) · F-22: 0.0001 m² (${ratio}× less stealthy — not recommended for stealth missions)`;
   };
 
   playBtn.addEventListener('click', () => {
     running = !running;
+    syncUi();
+  });
+
+  sweepBtn.addEventListener('click', () => {
+    sweeping = !sweeping;
     syncUi();
   });
 
@@ -294,6 +305,9 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
       fpsFrames = 0;
     }
 
+    if (sweeping) {
+      cam.yaw = (cam.yaw - dtSec * 0.65) % (Math.PI * 2);
+    }
     if (running) {
       if (gpuSim) {
         gpuSim.step(3);
