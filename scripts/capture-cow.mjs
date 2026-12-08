@@ -159,9 +159,10 @@ async function main() {
     const TOTAL_FRAMES = 180; // 6.0 seconds at 30 fps (3.5s Spot Cow + 2.5s Generic Stealth Jet)
     const tStart = Date.now();
 
-    // Warm up the 150 MHz plane wave so it fully illuminates Spot from nose to tail
-    for (let w = 0; w < 18; w++) {
-      await page.eval(`window.__cow3d.stepAndRender(6)`);
+    // Warm up 360 steps of the high-res 112x68x68 150 MHz FDTD plane wave so the wave
+    // completely traverses the cow & ground plane into full steady-state scattering
+    for (let w = 0; w < 30; w++) {
+      await page.eval(`window.__cow3d.stepAndRender(12)`);
     }
 
     for (let f = 0; f < TOTAL_FRAMES; f++) {
@@ -169,22 +170,22 @@ async function main() {
       const isJetPhase = f >= 105;
 
       if (f === 105) {
-        // Switch to Generic 16 m PEC Stealth Jet in the SAME 150 MHz solver and warm up wave
+        // Switch to Generic 16 m PEC Stealth Jet in the SAME 150 MHz solver and warm up 280 steps
         await page.eval(`window.__cow3d.setTarget('jet')`);
-        for (let w = 0; w < 16; w++) {
-          await page.eval(`window.__cow3d.stepAndRender(6)`);
+        for (let w = 0; w < 24; w++) {
+          await page.eval(`window.__cow3d.stepAndRender(12)`);
         }
       }
 
       if (!isJetPhase) {
-        // Spot the Cow: iconic 3/4 ANSYS CFD-meme pose -> smooth orbit + Z-slice sweep
+        // Holstein Cow: opens on the exact ANSYS CFD cow meme 3/4 view (nose left), then smooth cinematic orbit + slice sweep
         const u = f / 105;
-        const yaw = 0.52 - u * 1.35;
-        const pitch = 0.22 + Math.sin(t * 0.8) * 0.05;
-        const dist = 4.65;
+        const yaw = -0.56 + u * 1.38;
+        const pitch = 0.34 + Math.sin(t * 0.8) * 0.05;
+        const dist = 5.25;
         const aspectDeg = u * 180;
-        const showSlice = f >= 52 && f < 95;
-        const slicePos = showSlice ? 0.25 + 0.50 * ((f - 52) / 43) : 0.5;
+        const showSlice = f >= 58 && f < 96;
+        const slicePos = showSlice ? 0.25 + 0.50 * ((f - 58) / 38) : 0.5;
 
         await page.eval(`(async () => {
           window.__cow3d.setYawDeg(${aspectDeg});
@@ -196,7 +197,7 @@ async function main() {
         // Generic Faceted PEC Stealth Jet at the exact same 150 MHz VHF band
         const jf = f - 105;
         const u = jf / 75;
-        const yaw = 0.58 - u * 1.45;
+        const yaw = -0.52 + u * 1.45;
         const pitch = 0.34 + Math.sin(u * Math.PI) * 0.08;
         const dist = 4.95;
         const aspectDeg = u * 180;
@@ -214,7 +215,7 @@ async function main() {
       const framePath = `${frameDir}/frame-${String(f).padStart(4, '0')}.png`;
       await page.screenshot(framePath);
 
-      if (f === 12) {
+      if (f === 6) {
         await page.screenshot('media/cow-hotspots.png');
         console.log('Saved media/cow-hotspots.png');
       }

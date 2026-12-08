@@ -105,9 +105,9 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   header.className = 'cow-header';
   header.innerHTML = `
     <h1 class="cow-title">How Electromagnetic Is a Cow?</h1>
-    <p class="cow-subtitle">Same 150 MHz VHF 3D FDTD solver (λ = 2.00 m) · Stealth faceting breaks down at VHF.</p>
-    <div class="cow-rcs" id="cow-rcs">150 MHz VHF · Cow: 4.4 m² vs Generic Stealth Jet: 56.6 m² (Cow is 13× smaller)</div>
-    <div class="cow-sub-note">Spot cow mesh: Keenan Crane (CC0, εr=46, σ=0.56 S/m) · Generic 16 m PEC stealth shape (not real F-22 data)</div>
+    <p class="cow-subtitle">Same 150 MHz VHF 3D FDTD solver (λ = 2.00 m) · At 150 MHz, size matters more than shape.</p>
+    <div class="cow-rcs" id="cow-rcs">150 MHz VHF · Cow: 3.1 m² vs Generic Stealth Jet: 56.6 m² (Cow is 18× smaller)</div>
+    <div class="cow-sub-note">Holstein cow: 3DAssets.dev (CC0, 20k tris, εr=46, σ=0.56 S/m) · Generic 16 m PEC stealth shape (not real F-22 data)</div>
     <div style="margin-top:8px;display:flex;gap:12px;pointer-events:auto">
       <a class="cow-back" style="margin-top:0" href="?mode=grapes">Microwave Grapes</a>
       <a class="cow-back" style="margin-top:0" href="?mode=cow5g">Cow Blocks 5G</a>
@@ -122,7 +122,7 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     <div class="cow-section">
       <div class="cow-label"><span>Target (Same 150 MHz Solver)</span></div>
       <div class="cow-pills" id="cow-target-pills">
-        <button class="cow-pill ${initialTarget === 'cow' ? 'active' : ''}" data-target="cow">Cow (2.0 m)</button>
+        <button class="cow-pill ${initialTarget === 'cow' ? 'active' : ''}" data-target="cow">Cow (2.6 m)</button>
         <button class="cow-pill ${initialTarget === 'jet' ? 'active' : ''}" data-target="jet">Stealth Jet (16 m)</button>
       </div>
     </div>
@@ -130,7 +130,7 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
       <div class="cow-label"><span>150 MHz RCS vs Angle (m², log)</span><span id="cow-angle-val">0°</span></div>
       <div id="cow-rcs-plot"></div>
       <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:700;margin-top:2px">
-        <span style="color:#0284c7">● Cow: 2.3–6.8 m²</span>
+        <span style="color:#0284c7">● Cow: 0.9–6.0 m²</span>
         <span style="color:#e11d48">● Generic Jet: 28–93 m²</span>
       </div>
     </div>
@@ -189,6 +189,7 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   let gpuSim: WebGpuCowSim | null = null;
   let glFallback: WebGl2CowFallback | null = null;
 
+  const highResFallback = captureMode || params.get('highres') === '1';
   const forceFallback = params.get('backend') === 'fallback';
   if (!forceFallback) {
     try {
@@ -202,11 +203,11 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
         banner.textContent = `WebGPU unavailable (${msg}). Running WebGL2 smooth-mesh + 3D CPU FDTD fallback — open in a WebGPU browser for 160×104×104 GPU compute.`;
         container.append(banner);
       }
-      glFallback = new WebGl2CowFallback(canvas);
+      glFallback = new WebGl2CowFallback(canvas, { highRes: highResFallback });
       if (initialTarget === 'jet') glFallback.setTarget('jet', 0);
     }
   } else {
-    glFallback = new WebGl2CowFallback(canvas);
+    glFallback = new WebGl2CowFallback(canvas, { highRes: highResFallback });
     if (initialTarget === 'jet') glFallback.setTarget('jet', 0);
   }
 
@@ -227,10 +228,10 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   let aspectDeg = 0;
 
   const camera: CameraState = {
-    yaw: 0.62,
-    pitch: 0.24,
-    distance: 4.15,
-    target: [0, 0.92, 0],
+    yaw: -0.58,
+    pitch: 0.34,
+    distance: 5.25,
+    target: [0.10, 0.58, 0],
   };
 
   const slice: SliceState = {
@@ -262,7 +263,7 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     targetPills.forEach((b) => b.classList.toggle('active', b.dataset.target === t));
     if (gpuSim) gpuSim.setTarget(t, aspectDeg);
     if (glFallback) glFallback.setTarget(t, aspectDeg);
-    camera.target = t === 'jet' ? [0, 0.85, 0] : [0, 0.92, 0];
+    camera.target = t === 'jet' ? [0.15, 0.72, 0] : [0.18, 0.62, 0];
     updateHud();
   };
 

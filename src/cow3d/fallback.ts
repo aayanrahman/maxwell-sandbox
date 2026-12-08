@@ -1,6 +1,6 @@
 import { MAT_COW, MAT_PEC, makeGridSpec, type GridSpec } from './constants';
 import { CpuCowFdtd } from './cpuSolver';
-import { buildGenericStealthJetMesh, loadSpotCowMesh, type TriMesh } from './mesh';
+import { buildGenericStealthJetMesh, loadHolsteinCowMesh, type TriMesh } from './mesh';
 import type { CameraState, CowHudStats, RenderOptions } from './webgpuSim';
 
 export type RadarTargetId = 'cow' | 'jet';
@@ -60,6 +60,7 @@ function mat4Mul(a: Float32Array, b: Float32Array): Float32Array {
   return out;
 }
 
+// Classic ANSYS Fluent / CFD rainbow jet colormap (deep blue -> cyan -> green -> yellow -> orange -> red)
 const JET_GLSL = `
 vec3 jetColormap(float tIn) {
   float t = clamp(tIn, 0.0, 1.0);
@@ -70,7 +71,7 @@ vec3 jetColormap(float tIn) {
 }
 `;
 
-// ---- Mesh shader (Spot cow or Generic Stealth Jet with live 3D FDTD |E| jet colormap) ----
+// ---- Mesh shader (Realistic CC0 Holstein Cow or Generic Stealth Jet with smooth live 3D FDTD |E| jet colormap) ----
 const VS_MESH = `#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
@@ -119,8 +120,8 @@ void main() {
   vec3 n = normalize(vNormal);
   vec3 v = normalize(uCamPos - vWorldPos);
 
-  // Map mesh-space coordinates directly into the 3D FDTD volume (sample exterior surface field)
-  vec3 sampleP = vMeshLocal + n * (uIsJet > 0.5 ? 0.95 : 0.16);
+  // Sample interpolated 3D FDTD |E| field smoothly just outside the anatomical surface
+  vec3 sampleP = vMeshLocal + n * (uIsJet > 0.5 ? 0.85 : 0.11);
   vec3 uvw = vec3(
     (sampleP.x + uSimCenter.x) / uDomSize.x,
     (sampleP.y + uSimYOffset) / uDomSize.y,
@@ -128,25 +129,24 @@ void main() {
   );
   float emag = texture(uField3D, clamp(uvw, 0.02, 0.98)).r;
 
-  // Map live FDTD |E| across the full ANSYS rainbow jet spectrum (blue -> cyan -> green -> yellow -> red)
-  float t = clamp(pow(emag, 0.62) * 1.25, 0.05, 0.98);
+  // Smooth ANSYS rainbow jet colormap (deep blue in shadow/belly -> cyan/green flank -> yellow/red peaks)
+  float t = clamp(pow(emag, 0.65) * 1.18, 0.04, 0.99);
   vec3 jet = jetColormap(t);
 
-  // Clean studio lighting (keeps ANSYS CFD meme brightness while revealing 3D sculpted form)
+  // Clean ANSYS-style directional + hemisphere shading so ears, poll, ribs, udder, hooves stay crisp
   vec3 l1 = normalize(vec3(-0.45, 0.85, 0.55));
-  vec3 l2 = normalize(vec3(0.65, 0.45, -0.55));
-  float diff = 0.60 + 0.34 * max(dot(n, l1), 0.0) + 0.14 * max(dot(n, l2), 0.0);
-  float spec = pow(max(dot(reflect(-l1, n), v), 0.0), uIsJet > 0.5 ? 36.0 : 20.0);
-  float rim = pow(1.0 - max(dot(n, v), 0.0), 2.5);
+  vec3 l2 = normalize(vec3(0.55, 0.45, -0.60));
+  float diff = 0.68 + 0.26 * max(dot(n, l1), 0.0) + 0.10 * max(dot(n, l2), 0.0);
+  float spec = pow(max(dot(reflect(-l1, n), v), 0.0), uIsJet > 0.5 ? 32.0 : 18.0);
+  float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
 
-  vec3 col = jet * diff + vec3(0.95) * spec * (uIsJet > 0.5 ? 0.32 : 0.18);
-  // Subtle dark contour rim so the silhouette pops sharply on the pure white ANSYS backdrop
-  col = mix(col, col * 0.62, rim * 0.45);
+  vec3 col = jet * diff + vec3(0.95) * spec * (uIsJet > 0.5 ? 0.25 : 0.10);
+  col = mix(col, col * 0.72, rim * 0.35);
   outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;
 
-// ---- Slice & ground quad shader ----
+// ---- Slice & ANSYS-meme colored rectangular ground plane shader ----
 const VS_QUAD = `#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUv;
@@ -175,7 +175,7 @@ ${JET_GLSL}
 
 void main() {
   float emag = texture(uField3D, vec3(vUv.x, vUv.y, clamp(uSliceZNorm, 0.02, 0.98))).r;
-  float t = clamp(pow(emag, 0.78) * 1.15, 0.0, 1.0);
+  float t = clamp(pow(emag, 0.75) * 1.15, 0.0, 1.0);
   vec3 col = jetColormap(t);
   float border = max(
     smoothstep(0.492, 0.5, abs(vUv.x - 0.5)),
@@ -187,22 +187,50 @@ void main() {
 }
 `;
 
-const FS_GROUND = `#version 300 es
+const FS_GROUND_MEME = `#version 300 es
 precision highp float;
+precision highp sampler3D;
 in vec2 vUv;
 in vec3 vPos;
 out vec4 outColor;
 
+uniform vec3 uDomSize;
+uniform vec3 uSimCenter;
+uniform float uGroundSampleY;
+uniform float uIsJet;
+uniform sampler3D uField3D;
+
+${JET_GLSL}
+
 void main() {
-  // Subtle light gray grid + soft contact shadow under the target on pure white backdrop
-  float r = length(vPos.xz * vec2(0.75, 1.15));
-  float shadow = exp(-r * r * 1.35) * 0.14;
-  float gx = abs(fract(vPos.x * 2.0) - 0.5);
-  float gz = abs(fract(vPos.z * 2.0) - 0.5);
-  float grid = smoothstep(0.475, 0.495, max(gx, gz)) * 0.08;
-  float fade = 1.0 - smoothstep(1.8, 3.2, length(vPos.xz));
-  vec3 col = vec3(1.0) - vec3(shadow + grid) * fade;
-  outColor = vec4(col, fade * (shadow + grid) * 2.2);
+  if (uIsJet > 0.5) {
+    // Clean studio floor under the stealth jet
+    float r = length(vPos.xz * vec2(0.75, 1.15));
+    float shadow = exp(-r * r * 1.35) * 0.14;
+    float gx = abs(fract(vPos.x * 2.0) - 0.5);
+    float gz = abs(fract(vPos.z * 2.0) - 0.5);
+    float grid = smoothstep(0.475, 0.495, max(gx, gz)) * 0.08;
+    float fade = 1.0 - smoothstep(1.8, 3.2, length(vPos.xz));
+    vec3 col = vec3(1.0) - vec3(shadow + grid) * fade;
+    outColor = vec4(col, fade * (shadow + grid) * 2.2);
+    return;
+  }
+
+  // Classic ANSYS CFD cow meme flat rectangular ground plane colored with live FDTD |E| jet map
+  vec3 uvw = vec3(
+    (vPos.x + uSimCenter.x) / uDomSize.x,
+    uGroundSampleY / uDomSize.y,
+    (vPos.z + uSimCenter.z) / uDomSize.z
+  );
+  float emag = texture(uField3D, clamp(uvw, 0.02, 0.98)).r;
+  // Bias the ambient ground-plane level into warm amber/orange/yellow like the ANSYS meme,
+  // with live scattered wake & hoof shadows dropping into green/cyan or peaking to deep red!
+  float t = clamp(0.48 + (pow(emag, 0.70) - 0.42) * 0.85, 0.16, 0.99);
+  vec3 col = jetColormap(t);
+  // Subtle contact darkening directly beneath the cow's belly/hooves
+  float shadow = exp(-((vPos.x * vPos.x) * 0.85 + (vPos.z * vPos.z) * 4.5)) * 0.14;
+  col *= (1.0 - shadow);
+  outColor = vec4(col, 1.0);
 }
 `;
 
@@ -231,10 +259,34 @@ interface MeshBuffers {
   ibo: WebGLBuffer;
   indexCount: number;
   mesh: TriMesh;
+  /** Pre-selected well-spaced surface anchor indices for dense tangent CFD arrows */
+  arrowVertIndices: Uint32Array;
+}
+
+/**
+ * Spatial hash subsampling of mesh vertices so surface vector arrows are
+ * densely and evenly distributed over head, ears, neck, flanks, udder, and legs.
+ */
+function selectSurfaceArrowAnchors(mesh: TriMesh, cellSizeM: number): Uint32Array {
+  const seen = new Set<string>();
+  const picked: number[] = [];
+  const vCount = mesh.positions.length / 3;
+  for (let v = 0; v < vCount; v++) {
+    const x = mesh.positions[v * 3];
+    const y = mesh.positions[v * 3 + 1];
+    const z = mesh.positions[v * 3 + 2];
+    const key = `${Math.floor(x / cellSizeM)},${Math.floor(y / cellSizeM)},${Math.floor(z / cellSizeM)}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      picked.push(v);
+    }
+  }
+  return new Uint32Array(picked);
 }
 
 export class WebGl2CowFallback {
   readonly spec: GridSpec;
+  readonly highRes: boolean;
   fdtd: CpuCowFdtd;
   private target: RadarTargetId = 'cow';
   private yawDeg = 0;
@@ -255,11 +307,18 @@ export class WebGl2CowFallback {
   private readonly fieldTex3D: WebGLTexture;
   private fieldBytes: Uint8Array;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, opts: { highRes?: boolean } = {}) {
     this.canvas = canvas;
-    this.spec = makeGridSpec(64, 42, 42, 0.08);
+    this.highRes = opts.highRes ?? false;
+    // Use higher-resolution 112x68x68 (dx = 4.5 cm, ~518k cells) for offline hero capture,
+    // and 64x42x42 (dx = 8.0 cm) for snappy real-time interactive CPU fallback.
+    this.spec = this.highRes
+      ? makeGridSpec(112, 68, 68, 0.045)
+      : makeGridSpec(64, 42, 42, 0.08);
+
+    const cowMesh = loadHolsteinCowMesh(2.6);
     this.fdtd = new CpuCowFdtd(this.spec, {
-      mesh: loadSpotCowMesh(2.0),
+      mesh: cowMesh,
       targetMatId: MAT_COW,
       yawRad: 0,
       includeGround: true,
@@ -276,13 +335,12 @@ export class WebGl2CowFallback {
 
     this.meshProg = this.linkProgram(VS_MESH, FS_MESH);
     this.sliceProg = this.linkProgram(VS_QUAD, FS_SLICE);
-    this.groundProg = this.linkProgram(VS_QUAD, FS_GROUND);
+    this.groundProg = this.linkProgram(VS_QUAD, FS_GROUND_MEME);
     this.lineProg = this.linkProgram(VS_LINES, FS_LINES);
 
-    this.cowBuf = this.uploadMesh(loadSpotCowMesh(2.0));
-    this.jetBuf = this.uploadMesh(buildGenericStealthJetMesh(16.0));
+    this.cowBuf = this.uploadMesh(cowMesh, 0.078);
+    this.jetBuf = this.uploadMesh(buildGenericStealthJetMesh(16.0), 0.75);
 
-    // Dynamic quad VAO (pos3 + uv2)
     this.quadVao = gl.createVertexArray()!;
     this.quadVbo = gl.createBuffer()!;
     gl.bindVertexArray(this.quadVao);
@@ -292,7 +350,6 @@ export class WebGl2CowFallback {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
 
-    // Dynamic line VAO for black CFD vector arrows
     this.lineVao = gl.createVertexArray()!;
     this.lineVbo = gl.createBuffer()!;
     gl.bindVertexArray(this.lineVao);
@@ -301,7 +358,6 @@ export class WebGl2CowFallback {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
     gl.bindVertexArray(null);
 
-    // 3D texture for live FDTD |E| volume
     this.fieldTex3D = gl.createTexture()!;
     this.fieldBytes = new Uint8Array(this.spec.nx * this.spec.ny * this.spec.nz);
     gl.bindTexture(gl.TEXTURE_3D, this.fieldTex3D);
@@ -335,7 +391,7 @@ export class WebGl2CowFallback {
     return prog;
   }
 
-  private uploadMesh(mesh: TriMesh): MeshBuffers {
+  private uploadMesh(mesh: TriMesh, arrowCellM: number): MeshBuffers {
     const gl = this.gl;
     const vao = gl.createVertexArray()!;
     gl.bindVertexArray(vao);
@@ -357,7 +413,8 @@ export class WebGl2CowFallback {
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
 
     gl.bindVertexArray(null);
-    return { vao, vboPos, vboNorm, ibo, indexCount: mesh.indices.length, mesh };
+    const arrowVertIndices = selectSurfaceArrowAnchors(mesh, arrowCellM);
+    return { vao, vboPos, vboNorm, ibo, indexCount: mesh.indices.length, mesh, arrowVertIndices };
   }
 
   getTarget(): RadarTargetId {
@@ -369,7 +426,9 @@ export class WebGl2CowFallback {
     this.yawDeg = yawDeg;
     const yawRad = (yawDeg * Math.PI) / 180;
     if (target === 'cow') {
-      const spec = makeGridSpec(64, 42, 42, 0.08);
+      const spec = this.highRes
+        ? makeGridSpec(112, 68, 68, 0.045)
+        : makeGridSpec(64, 42, 42, 0.08);
       this.fdtd = new CpuCowFdtd(spec, {
         mesh: this.cowBuf.mesh,
         targetMatId: MAT_COW,
@@ -377,7 +436,9 @@ export class WebGl2CowFallback {
         includeGround: true,
       });
     } else {
-      const spec = makeGridSpec(72, 34, 52, 0.34);
+      const spec = this.highRes
+        ? makeGridSpec(96, 44, 68, 0.28)
+        : makeGridSpec(72, 34, 52, 0.34);
       this.fdtd = new CpuCowFdtd(spec, {
         mesh: this.jetBuf.mesh,
         targetMatId: MAT_PEC,
@@ -387,7 +448,6 @@ export class WebGl2CowFallback {
     }
     const { nx, ny, nz } = this.fdtd.spec;
     this.fieldBytes = new Uint8Array(nx * ny * nz);
-    // Warm up a few steps so the rainbow field is visible immediately on toggle
     this.fdtd.step(48);
   }
 
@@ -409,7 +469,6 @@ export class WebGl2CowFallback {
     const eMag = this.fdtd.eMag;
     const sy = nx;
     const sz = nx * ny;
-    // Normalize by the peak |E| in the target scattering region (excluding the source-plane strip)
     const iStart = Math.min(nx - 2, this.fdtd.wave.srcX + 5);
     let peak = 0.05;
     for (let k = 4; k < nz - 4; k += 2) {
@@ -422,7 +481,7 @@ export class WebGl2CowFallback {
         }
       }
     }
-    const inv = 255 / (peak * 0.85);
+    const inv = 255 / (peak * 0.88);
     for (let i = 0; i < eMag.length; i++) {
       const v = eMag[i] * inv;
       this.fieldBytes[i] = v > 255 ? 255 : v < 0 ? 0 : v | 0;
@@ -432,17 +491,27 @@ export class WebGl2CowFallback {
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, nx, ny, nz, 0, gl.RED, gl.UNSIGNED_BYTE, this.fieldBytes);
   }
 
-  private buildVectorArrows(yawRad: number): Float32Array {
-    // Crisp black 3D vector arrows flowing past the cow / jet (ANSYS CFD meme look)
+  private buildMemeVectorArrows(
+    activeBuf: MeshBuffers,
+    yawRad: number,
+    displayScale: number,
+    displayOffset: [number, number, number],
+  ): Float32Array {
     const verts: number[] = [];
+    const isJet = this.target === 'jet';
     const { nx, ny, nz, dx } = this.fdtd.spec;
     const domW = nx * dx;
     const domH = ny * dx;
     const domD = nz * dx;
-    const isJet = this.target === 'jet';
-    const scale = isJet ? 2.6 / 16.0 : 1.0;
+    const sy = nx;
+    const sz = nx * ny;
+    const groundCells = isJet ? 0 : Math.max(2, Math.round((domH * 0.05) / dx));
 
-    const pushArrow = (x: number, y: number, z: number, dxA: number, dyA: number, dzA: number) => {
+    const pushArrow = (
+      x: number, y: number, z: number,
+      dxA: number, dyA: number, dzA: number,
+      nxN: number, nyN: number, nzN: number,
+    ) => {
       const x2 = x + dxA;
       const y2 = y + dyA;
       const z2 = z + dzA;
@@ -451,47 +520,98 @@ export class WebGl2CowFallback {
       const ux = dxA / len;
       const uy = dyA / len;
       const uz = dzA / len;
-      // Perpendicular wing vectors for arrowhead
-      const px = -uz;
-      const pz = ux;
-      const head = len * 0.30;
-      const wing = len * 0.15;
-      verts.push(x2, y2, z2, x2 - ux * head + px * wing, y2 - uy * head + wing * 0.5, z2 - uz * head + pz * wing);
-      verts.push(x2, y2, z2, x2 - ux * head - px * wing, y2 - uy * head - wing * 0.5, z2 - uz * head - pz * wing);
+      // Tangent-plane perpendicular wing: side = cross(normal, dir)
+      let sx = nyN * uz - nzN * uy;
+      let syW = nzN * ux - nxN * uz;
+      let szW = nxN * uy - nyN * ux;
+      const sl = Math.hypot(sx, syW, szW) || 1;
+      sx /= sl; syW /= sl; szW /= sl;
+      const head = len * 0.34;
+      const wing = len * 0.17;
+      verts.push(x2, y2, z2, x2 - ux * head + sx * wing, y2 - uy * head + syW * wing, z2 - uz * head + szW * wing);
+      verts.push(x2, y2, z2, x2 - ux * head - sx * wing, y2 - uy * head - syW * wing, z2 - uz * head - szW * wing);
     };
 
-    const layersY = isJet ? [0.45, 0.95, 1.45] : [0.22, 0.72, 1.25, 1.72];
-    const zVals = [-0.85, -0.35, 0.0, 0.35, 0.85];
-    const xVals = [-1.55, -1.10, -0.65, -0.20, 0.25, 0.70, 1.15, 1.55];
+    const cosY = Math.cos(yawRad);
+    const sinY = Math.sin(yawRad);
 
-    const sy = nx;
-    const sz = nx * ny;
-    for (const wy of layersY) {
-      for (const wz of zVals) {
-        for (const wx of xVals) {
-          // Sample live FDTD E-field perturbation to deflect the incident wave arrows
-          const simX = wx / scale + domW * 0.52;
-          const simY = wy / scale + (isJet ? domH * 0.35 : 0.16);
-          const simZ = wz / scale + domD * 0.5;
-          const gi = Math.max(2, Math.min(nx - 3, Math.floor(simX / dx)));
-          const gj = Math.max(2, Math.min(ny - 3, Math.floor(simY / dx)));
-          const gk = Math.max(2, Math.min(nz - 3, Math.floor(simZ / dx)));
-          const idx = gi + sy * gj + sz * gk;
-          if (this.fdtd.scene.material[idx] === MAT_COW || this.fdtd.scene.material[idx] === MAT_PEC) {
-            continue;
-          }
-          const ey = this.fdtd.ey[idx];
+    // 1. Dense small black vector arrows hugging the cow's / jet's 3D surface (ANSYS CFD meme style)
+    const anchors = activeBuf.arrowVertIndices;
+    const pos = activeBuf.mesh.positions;
+    const norm = activeBuf.mesh.normals;
+    const surfaceLift = 0.012;
+    const baseLen = isJet ? 0.14 : 0.085;
+
+    for (let a = 0; a < anchors.length; a++) {
+      const v = anchors[a] * 3;
+      const lx = pos[v];
+      const ly = pos[v + 1];
+      const lz = pos[v + 2];
+      const rx = lx * cosY + lz * sinY;
+      const rz = -lx * sinY + lz * cosY;
+
+      const n0x = norm[v];
+      const n0y = norm[v + 1];
+      const n0z = norm[v + 2];
+      const nxW = n0x * cosY + n0z * sinY;
+      const nyW = n0y;
+      const nzW = -n0x * sinY + n0z * cosY;
+
+      const wx = rx * displayScale + displayOffset[0] + nxW * surfaceLift;
+      const wy = ly * displayScale + displayOffset[1] + nyW * surfaceLift;
+      const wz = rz * displayScale + displayOffset[2] + nzW * surfaceLift;
+
+      // Sample live FDTD field perturbation near this surface point
+      const gi = Math.max(2, Math.min(nx - 3, Math.floor((rx + domW * 0.52) / dx)));
+      const gj = Math.max(2, Math.min(ny - 3, Math.floor((ly + groundCells * dx) / dx)));
+      const gk = Math.max(2, Math.min(nz - 3, Math.floor((rz + domD * 0.5) / dx)));
+      const idx = gi + sy * gj + sz * gk;
+      const ey = this.fdtd.ey[idx];
+      const ez = this.fdtd.ez[idx];
+
+      // Flow direction (+x with subtle FDTD deflection), projected tangent to surface normal
+      let fx = 1.0;
+      let fy = Math.max(-0.28, Math.min(0.28, ey * 0.18));
+      let fz = Math.max(-0.25, Math.min(0.25, ez * 0.18));
+      const dotN = fx * nxW + fy * nyW + fz * nzW;
+      fx -= dotN * nxW;
+      fy -= dotN * nyW;
+      fz -= dotN * nzW;
+      const fl = Math.hypot(fx, fy, fz);
+      if (fl < 0.15) continue;
+      fx /= fl; fy /= fl; fz /= fl;
+
+      pushArrow(wx, wy, wz, fx * baseLen, fy * baseLen, fz * baseLen, nxW, nyW, nzW);
+    }
+
+    // 2. Dense rows of small black arrows across the flat rectangular ground plane (like the ANSYS meme!)
+    if (!isJet) {
+      const jGround = Math.min(ny - 3, groundCells + 2);
+      const nRowsX = 24;
+      const nRowsZ = 15;
+      for (let iz = 0; iz < nRowsZ; iz++) {
+        const wz = -1.08 + (iz / (nRowsZ - 1)) * 2.16;
+        for (let ix = 0; ix < nRowsX; ix++) {
+          const wx = -1.80 + (ix / (nRowsX - 1)) * 3.60;
+          const gi = Math.max(2, Math.min(nx - 3, Math.floor((wx + domW * 0.52) / dx)));
+          const gk = Math.max(2, Math.min(nz - 3, Math.floor((wz + domD * 0.5) / dx)));
+          const idx = gi + sy * jGround + sz * gk;
           const ez = this.fdtd.ez[idx];
-          const mag = this.fdtd.eMag[idx];
-          const deflectY = Math.max(-0.08, Math.min(0.08, ey * 0.08));
-          const deflectZ = Math.max(-0.06, Math.min(0.06, ez * 0.06));
-          const len = 0.14 + Math.min(0.10, mag * 0.06);
-          // Slight deflection around yawed body
-          const c = Math.cos(yawRad * 0.15);
-          pushArrow(wx, wy, wz, len * c, deflectY, deflectZ);
+          const deflectZ = Math.max(-0.025, Math.min(0.025, ez * 0.025));
+          pushArrow(wx, 0.012, wz, 0.105, 0.0, deflectZ, 0, 1, 0);
+        }
+      }
+    } else {
+      // Sparse ambient flow arrows around the stealth jet
+      for (const wy of [0.35, 1.05]) {
+        for (const wz of [-1.05, -0.45, 0.45, 1.05]) {
+          for (const wx of [-1.65, -0.95, -0.25, 0.45, 1.15, 1.75]) {
+            pushArrow(wx, wy, wz, 0.16, 0.0, 0.0, 0, 1, 0);
+          }
         }
       }
     }
+
     return new Float32Array(verts);
   }
 
@@ -514,7 +634,7 @@ export class WebGl2CowFallback {
       camera.target[1] + camera.distance * Math.sin(camera.pitch),
       camera.target[2] + camera.distance * Math.cos(camera.pitch) * Math.cos(camera.yaw),
     ];
-    const proj = mat4Perspective((38 * Math.PI) / 180, w / Math.max(1, h), 0.1, 40.0);
+    const proj = mat4Perspective((36 * Math.PI) / 180, w / Math.max(1, h), 0.1, 40.0);
     const view = mat4LookAt(eye, camera.target, [0, 1, 0]);
     const viewProj = mat4Mul(proj, view);
 
@@ -526,32 +646,46 @@ export class WebGl2CowFallback {
     const displayScale = isJet ? 2.8 / 16.0 : 1.0;
     const displayOffset: [number, number, number] = isJet ? [0, 0.55, 0] : [0, 0.0, 0];
     const yawRad = (this.yawDeg * Math.PI) / 180;
+    const groundCells = isJet ? 0 : Math.max(2, Math.round((domH * 0.05) / dx));
 
-    // 1. Subtle studio ground plane with soft contact shadow
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false);
+    // 1. Flat rectangular ANSYS-meme ground plane colored with live FDTD |E| jet colormap
     gl.useProgram(this.groundProg);
     gl.uniformMatrix4fv(gl.getUniformLocation(this.groundProg, 'uViewProj'), false, viewProj);
+    gl.uniform3f(gl.getUniformLocation(this.groundProg, 'uDomSize'), domW, domH, domD);
+    gl.uniform3f(gl.getUniformLocation(this.groundProg, 'uSimCenter'), domW * 0.52, domH * 0.5, domD * 0.5);
+    gl.uniform1f(gl.getUniformLocation(this.groundProg, 'uGroundSampleY'), (groundCells + 2.5) * dx);
+    gl.uniform1f(gl.getUniformLocation(this.groundProg, 'uIsJet'), isJet ? 1.0 : 0.0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_3D, this.fieldTex3D);
+    gl.uniform1i(gl.getUniformLocation(this.groundProg, 'uField3D'), 0);
+
+    const gxHalf = isJet ? 3.2 : 1.95;
+    const gzHalf = isJet ? 3.2 : 1.20;
     const gQuad = new Float32Array([
-      -3.4, 0.0, -3.4, 0, 0,
-       3.4, 0.0, -3.4, 1, 0,
-       3.4, 0.0,  3.4, 1, 1,
-      -3.4, 0.0, -3.4, 0, 0,
-       3.4, 0.0,  3.4, 1, 1,
-      -3.4, 0.0,  3.4, 0, 1,
+      -gxHalf, 0.0, -gzHalf, 0, 0,
+       gxHalf, 0.0, -gzHalf, 1, 0,
+       gxHalf, 0.0,  gzHalf, 1, 1,
+      -gxHalf, 0.0, -gzHalf, 0, 0,
+       gxHalf, 0.0,  gzHalf, 1, 1,
+      -gxHalf, 0.0,  gzHalf, 0, 1,
     ]);
+    if (isJet) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+    }
     gl.bindVertexArray(this.quadVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
     gl.bufferData(gl.ARRAY_BUFFER, gQuad, gl.DYNAMIC_DRAW);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
+    if (isJet) {
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
 
-    // 2. Real smooth triangle mesh (Spot cow OR Generic Faceted Stealth Jet) with live 3D FDTD jet colormap
+    // 2. Smooth triangle mesh (Realistic Holstein Cow OR Generic Faceted Stealth Jet)
     const activeBuf = isJet ? this.jetBuf : this.cowBuf;
     const meshMidY = 0.5 * (activeBuf.mesh.bounds.minY + activeBuf.mesh.bounds.maxY);
-    const groundCells = isJet ? 0 : Math.max(2, Math.round((domH * 0.05) / dx));
     const simYOffset = isJet ? domH * 0.5 - meshMidY : groundCells * dx;
 
     gl.useProgram(this.meshProg);
@@ -571,12 +705,12 @@ export class WebGl2CowFallback {
     gl.bindVertexArray(activeBuf.vao);
     gl.drawElements(gl.TRIANGLES, activeBuf.indexCount, gl.UNSIGNED_INT, 0);
 
-    // 3. Crisp black 3D vector arrows (ANSYS CFD meme style)
+    // 3. Dense small black vector arrows hugging cow surface AND ground plane
     if (opts.showVectors) {
-      const arrowVerts = this.buildVectorArrows(yawRad);
+      const arrowVerts = this.buildMemeVectorArrows(activeBuf, yawRad, displayScale, displayOffset);
       gl.useProgram(this.lineProg);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.lineProg, 'uViewProj'), false, viewProj);
-      gl.uniform4f(gl.getUniformLocation(this.lineProg, 'uColor'), 0.06, 0.08, 0.12, 0.92);
+      gl.uniform4f(gl.getUniformLocation(this.lineProg, 'uColor'), 0.05, 0.06, 0.08, 0.90);
       gl.bindVertexArray(this.lineVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVbo);
       gl.bufferData(gl.ARRAY_BUFFER, arrowVerts, gl.DYNAMIC_DRAW);
@@ -589,14 +723,14 @@ export class WebGl2CowFallback {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
 
-      const zPlane = (opts.slicePos * 2.0 - 1.0) * 1.45;
-      const xHalf = 2.05;
-      const yMax = 2.35;
+      const zPlane = (opts.slicePos * 2.0 - 1.0) * 1.18;
+      const xHalf = 1.95;
+      const yMax = 2.05;
       const sQuad = new Float32Array([
-        -xHalf, 0.02, zPlane, 0, 0,
-         xHalf, 0.02, zPlane, 1, 0,
+        -xHalf, 0.01, zPlane, 0, 0,
+         xHalf, 0.01, zPlane, 1, 0,
          xHalf, yMax, zPlane, 1, 1,
-        -xHalf, 0.02, zPlane, 0, 0,
+        -xHalf, 0.01, zPlane, 0, 0,
          xHalf, yMax, zPlane, 1, 1,
         -xHalf, yMax, zPlane, 0, 1,
       ]);
@@ -604,7 +738,7 @@ export class WebGl2CowFallback {
       gl.useProgram(this.sliceProg);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.sliceProg, 'uViewProj'), false, viewProj);
       gl.uniform1f(gl.getUniformLocation(this.sliceProg, 'uSliceZNorm'), opts.slicePos);
-      gl.uniform1f(gl.getUniformLocation(this.sliceProg, 'uOpacity'), 0.62);
+      gl.uniform1f(gl.getUniformLocation(this.sliceProg, 'uOpacity'), 0.58);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_3D, this.fieldTex3D);
       gl.uniform1i(gl.getUniformLocation(this.sliceProg, 'uField3D'), 0);
@@ -625,7 +759,7 @@ export class WebGl2CowFallback {
     const m = this.fdtd.metrics();
     const { nx, ny, nz, dx, dt } = this.fdtd.spec;
     return {
-      backend: 'WebGL2 CPU-FDTD',
+      backend: this.highRes ? 'High-Res 3D FDTD (WebGL2)' : 'WebGL2 CPU-FDTD',
       gridLabel: `${nx}×${ny}×${nz} (${(dx * 100).toFixed(1)} cm)`,
       stepCount: this.fdtd.stepCount,
       simTimeNs: this.fdtd.stepCount * dt * 1e9,

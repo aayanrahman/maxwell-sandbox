@@ -9,7 +9,7 @@ import {
   type GridSpec,
   type PlaneWaveSpec,
 } from './constants';
-import { buildGenericStealthJetMesh, loadSpotCowMesh, voxelizeTriMesh, type VoxelizedMeshScene } from './mesh';
+import { buildGenericStealthJetMesh, loadHolsteinCowMesh, voxelizeTriMesh, type VoxelizedMeshScene } from './mesh';
 import { COMPUTE_WGSL, RENDER_WGSL } from './shaders';
 
 export interface CameraState {
@@ -203,7 +203,7 @@ export class WebGpuCowSim {
     const format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, alphaMode: 'opaque' });
 
-    const scene = voxelizeTriMesh(loadSpotCowMesh(2.0), spec, MAT_COW, 0, true);
+    const scene = voxelizeTriMesh(loadHolsteinCowMesh(2.6), spec, MAT_COW, 0, true);
     return new WebGpuCowSim(device, context, format, spec, scene);
   }
 
@@ -215,7 +215,7 @@ export class WebGpuCowSim {
     this.targetId = target;
     this.yawDeg = yawDeg;
     const yawRad = (yawDeg * Math.PI) / 180;
-    const mesh = target === 'cow' ? loadSpotCowMesh(2.0) : buildGenericStealthJetMesh(2.6);
+    const mesh = target === 'cow' ? loadHolsteinCowMesh(2.6) : buildGenericStealthJetMesh(2.6);
     this.scene = voxelizeTriMesh(mesh, this.spec, target === 'cow' ? MAT_COW : MAT_PEC, yawRad, target === 'cow');
     const n = this.spec.nx * this.spec.ny * this.spec.nz;
     const matU32 = new Uint32Array(n);
