@@ -24,6 +24,9 @@ describe('units', () => {
     const word = packMaterial(MAT_DIELECTRIC, 4);
     expect(unpackMaterial(word).epsR).toBe(4);
     expect(caCb(word)).toEqual({ ca: 1, cb: 0.125 });
+    const lossy = caCb(packMaterial(MAT_DIELECTRIC, 4, 0.2));
+    expect(lossy.ca).toBeLessThan(1);
+    expect(lossy.cb).toBeLessThan(0.125);
     expect(caCb(packMaterial(MAT_PEC)).cb).toBe(0);
     expect(caCb(0)).toEqual({ ca: 1, cb: DT });
   });

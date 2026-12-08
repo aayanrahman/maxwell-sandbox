@@ -61,22 +61,54 @@ export function arrayPhase(y: number, y0: number, steerDeg: number, cellsPerLamb
   return -k * (y - y0) * Math.sin(theta);
 }
 
-/** Pack kind + εr into a u32. εr is milli-units in bits 8..23 (range 1..10). */
-export function packMaterial(kind: number, epsR = 1): number {
+/**
+ * Pack kind + εr + σ into a u32.
+ * bits 0–7 kind, bits 8–23 εr in milli-units (1–10), bits 24–31 σ in units of 1/200.
+ * σ is the normalized conductivity used by Ca/Cb (ε0 = 1). 0 is lossless.
+ */
+export function packMaterial(kind: number, epsR = 1, sigma = 0): number {
   const milli = Math.max(0, Math.min(65535, Math.round(epsR * 1000)));
-  return (kind & 0xff) | (milli << 8);
+  const sig = Math.max(0, Math.min(255, Math.round(sigma * 200)));
+  return (kind & 0xff) | (milli << 8) | (sig << 24);
 }
 
-export function unpackMaterial(word: number): { kind: number; epsR: number } {
+export function unpackMaterial(word: number): { kind: number; epsR: number; sigma: number } {
   const kind = word & 0xff;
   const milli = (word >>> 8) & 0xffff;
-  if (kind !== MAT_DIELECTRIC) return { kind, epsR: 1 };
-  return { kind, epsR: Math.max(1, milli / 1000) };
+  const sigma = ((word >>> 24) & 0xff) / 200;
+  if (kind !== MAT_DIELECTRIC) return { kind, epsR: 1, sigma: 0 };
+  return { kind, epsR: Math.max(1, milli / 1000), sigma };
 }
 
-/** Lossless Ca, Cb. PEC forces Ez → 0. */
+/**
+ * Lossy dielectric coefficients.
+ * Ca = (1 − σ dt / 2ε) / (1 + σ dt / 2ε), Cb = (dt / ε) / (1 + σ dt / 2ε).
+ * σ = 0 recovers the lossless update. PEC forces Ez → 0.
+ */
 export function caCb(word: number, dt = DT): { ca: number; cb: number } {
-  const { kind, epsR } = unpackMaterial(word);
+  const { kind, epsR, sigma } = unpackMaterial(word);
   if (kind === MAT_PEC) return { ca: 0, cb: 0 };
-  return { ca: 1, cb: dt / epsR };
+  const s = (sigma * dt) / (2 * epsR);
+  const den = 1 + s;
+  return { ca: (1 - s) / den, cb: dt / epsR / den };
 }
+
+/** 2.4 GHz free-space wavelength, metres. */
+export const WIFI_HZ = 2.4e9;
+export const WIFI_LAMBDA_M = 0.125;
+/** Cells per free-space wavelength on the floor-plan scale. Coarse enough to span a flat, fine enough to propagate. */
+export const WIFI_CELLS_PER_LAMBDA = 16;
+
+/** One cell, in metres, at the floor-plan scale. Independent of grid size: a bigger grid is a bigger plan. */
+export function metresPerCell(): number {
+  return WIFI_LAMBDA_M / WIFI_CELLS_PER_LAMBDA;
+}
+
+/** Width of a square plan that fills `cells` cells, in metres. 1024 cells is 8.0 m. */
+export function planMetres(cells: number): number {
+  return cells * metresPerCell();
+}
+
+/** Drywall: εr 2.5, light loss. Concrete: εr 6.5, heavier loss. σ is the normalized conductivity. */
+export const DRYWALL = { epsR: 2.5, sigma: 0.02 };
+export const CONCRETE = { epsR: 6.5, sigma: 0.25 };

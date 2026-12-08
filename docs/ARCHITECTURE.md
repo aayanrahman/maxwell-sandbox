@@ -50,6 +50,7 @@ Indexing is row-major: `index = y * width + x`.
 | --- | --- |
 | 0–7 | kind: `0` air, `1` PEC, `2` dielectric |
 | 8–23 | `round(εr * 1000)`, dielectric only. Slider range is 1–10. |
+| 24–31 | `round(σ * 200)`. Normalized conductivity, ε0 = 1. 0 is lossless. Drywall is 0.02, concrete is 0.25. |
 
 `packMaterial` / `unpackMaterial` / `caCb` in `src/sim/constants.ts` are the only writers of this layout. Air and anything that is not dielectric behave as `εr = 1`.
 

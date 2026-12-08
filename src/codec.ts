@@ -55,7 +55,7 @@ function parseShape(value: unknown): Shape | null {
   if (!value || typeof value !== 'object') return null;
   const s = value as Record<string, unknown>;
   const kind = s.kind;
-  if (kind !== 'rect' && kind !== 'disk' && kind !== 'polyline') return null;
+  if (kind !== 'rect' && kind !== 'disk' && kind !== 'polyline' && kind !== 'mask') return null;
   const material = s.material === 'pec' || s.material === 'dielectric' || s.material === 'air' ? s.material : 'air';
   const shape: Shape = {
     kind,
@@ -64,6 +64,8 @@ function parseShape(value: unknown): Shape | null {
     y: num(s.y) || 0,
   };
   if (typeof s.epsR === 'number') shape.epsR = s.epsR;
+  if (typeof s.sigma === 'number') shape.sigma = s.sigma;
+  if (typeof s.bits === 'string' && s.bits.length < 400_000) shape.bits = s.bits;
   if (typeof s.w === 'number') shape.w = s.w;
   if (typeof s.h === 'number') shape.h = s.h;
   if (typeof s.r === 'number') shape.r = s.r;

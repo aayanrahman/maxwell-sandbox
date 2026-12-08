@@ -62,3 +62,12 @@ Integrate 1 first; 2 and 3 build on its buffer interface. Keep PRs small and mer
 
 ## 9. Launch (handled by Char, needs Aayan's yes)
 Draft: "E&M still feels like black magic so i built a real-time maxwell's equations sandbox in the browser. draw a wall, watch the wave bend around it." + clip + link in reply.
+
+## 10. Wow factor and design direction (Dec 7 revision, from Aayan: "make it less AI slop, something no one else has")
+Priority order for what makes this unique. W1 and W5 are v1 must-haves; W2-W4 are next in line before other stretch items.
+- W1 "Where does your Wi-Fi die?": upload a floor plan image, threshold dark lines into walls (drywall/concrete eps + loss presets), drop a router source at a scaled 2.4 GHz, and show the time-averaged |E| heatmap for dead zones. This is the headline feature and the launch clip.
+- W2 Type-to-diffract: typed text rasterizes into PEC slits; a plane wave passes through and the far-side pattern shows. This is the reply hook ("type your name, reply with your link").
+- W3 Time reversal: a "rewind" button runs the leapfrog update backward (or records/replays fields) so scattered waves reconverge to the source. Document how it's done honestly if replay is used.
+- W4 Sonify: a draggable probe whose Ez time series is pitch-shifted to audible range through WebAudio.
+- W5 Visual identity, not generic AI neon: an oscilloscope phosphor aesthetic (green on near-black, persistence trails, subtle scanline/grain), monospace hand-labelled controls, no gradients, no emoji, no glassmorphism, no template UI kits. Copy is lowercase and terse, in Aayan's voice.
+Launch: lead with a W1 floor-plan clip; W2 is the reply CTA; the double slit, phased array and PCB bend are follow-ups.

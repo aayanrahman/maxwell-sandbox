@@ -1,27 +1,29 @@
 import { decodeScene, encodeScene, normalizeTiming } from './codec';
 import { startDemo } from './demo';
+import { maskFromMaterials, rasterizePlanImage, type WallKind } from './floorplan';
 import {
   PRESETS,
   materialWord,
   pmlFor,
   presetBlurb,
   presetById,
+  presetWifi,
   rasterize,
+  slitRects,
   sourcesFromScene,
-  type MaterialName,
+  wallGeom,
   type Scene,
   type SceneSource,
-  type SlitRect,
 } from './scene';
-import { DEFAULT_GAIN } from './sim/constants';
+import { CONCRETE, DRYWALL, DEFAULT_GAIN } from './sim/constants';
 import { distToSeg } from './sim/cpu';
 import { createMaxwellBackend } from './sim/create';
 import { WebGPUUnavailableError } from './sim/types';
 import type { MaxwellBackend } from './sim/types';
 
-type Tool = 'air' | 'pec' | 'dielectric' | 'sine' | 'gaussian' | 'line';
+type Tool = 'air' | 'pec' | 'dielectric' | 'drywall' | 'concrete' | 'sine' | 'gaussian' | 'line';
 
-const PAINT: Tool[] = ['air', 'pec', 'dielectric'];
+const PAINT: Tool[] = ['air', 'pec', 'dielectric', 'drywall', 'concrete'];
 
 export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   const q = new URLSearchParams(location.search);
@@ -68,14 +70,31 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       normalizeTiming(scene);
       applyScene(true);
     },
-    revealSlits(slits: SlitRect[], u: number) {
-      const word = materialWord('air');
-      for (const s of slits) {
-        const h = Math.max(1, s.h * Math.max(0, Math.min(1, u)));
-        const y = s.y + (s.h - h) / 2;
-        backend.stampRect(s.x, y, s.w, h, word);
+    drawWall(u: number) {
+      const clamped = Math.max(0, Math.min(1, u));
+      const wall = wallGeom(grid.width, grid.height);
+      const drawn = Math.max(1, Math.round(wall.h * clamped));
+      backend.stampRect(wall.x, 0, wall.w, drawn, materialWord('pec'));
+      const air = materialWord('air');
+      for (const slit of slitRects(grid.width, grid.height)) {
+        const top = slit.y;
+        const bot = slit.y + slit.h;
+        if (bot <= 0 || top >= drawn) continue;
+        const y0 = Math.max(0, top);
+        const y1 = Math.min(drawn, bot);
+        backend.stampRect(slit.x, y0, slit.w, y1 - y0, air);
       }
-      if (u >= 1) ensureSlitShapes(scene, slits);
+      if (clamped >= 1 && !scene.shapes.some((s) => s.material === 'pec')) {
+        scene.shapes.push({ kind: 'rect', material: 'pec', x: wall.x, y: 0, w: wall.w, h: wall.h });
+        for (const slit of slitRects(grid.width, grid.height)) {
+          scene.shapes.push({ kind: 'rect', material: 'air', x: slit.x, y: slit.y, w: slit.w, h: slit.h });
+        }
+      }
+    },
+    setView(mode: 'ez' | 'energy') {
+      scene.params.view = mode;
+      ui.view.textContent = mode === 'energy' ? 'heat' : 'trace';
+      ui.view.setAttribute('aria-pressed', mode === 'energy' ? 'true' : 'false');
     },
     setSteer(deg: number) {
       scene.params.steerDeg = Math.max(-60, Math.min(60, deg));
@@ -89,14 +108,14 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     backend.setMaterials(rasterize(scene));
     backend.setSources(sourcesFromScene(scene));
     if (reset) backend.resetFields();
-    ui.preset.value = PRESETS.some((p) => p.id === scene.params.preset) ? scene.params.preset : 'double-slit';
+    ui.preset.value = PRESETS.some((p) => p.id === scene.params.preset) ? scene.params.preset : 'wifi';
     ui.freq.value = String(scene.params.cellsPerLambda);
     ui.freqLabel.textContent = `${Math.round(scene.params.cellsPerLambda)} / λ`;
     ui.eps.value = String(scene.params.epsR);
     ui.epsLabel.textContent = scene.params.epsR.toFixed(1);
     ui.steer.value = String(Math.round(scene.params.steerDeg));
     ui.steerLabel.textContent = `${Math.round(scene.params.steerDeg)}°`;
-    ui.view.textContent = scene.params.view === 'energy' ? '|E|' : 'Ez';
+    ui.view.textContent = scene.params.view === 'energy' ? 'heat' : 'trace';
     ui.view.setAttribute('aria-pressed', scene.params.view === 'energy' ? 'true' : 'false');
     ui.blurb.textContent = presetBlurb(scene.params.preset);
     ui.steerWrap.hidden = scene.params.preset !== 'phased-array';
@@ -165,6 +184,14 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     return best;
   };
 
+  const brushSpec = (current: Tool) => {
+    if (current === 'drywall') return { material: 'dielectric' as const, epsR: DRYWALL.epsR, sigma: DRYWALL.sigma };
+    if (current === 'concrete') return { material: 'dielectric' as const, epsR: CONCRETE.epsR, sigma: CONCRETE.sigma };
+    if (current === 'pec') return { material: 'pec' as const, epsR: 1, sigma: 0 };
+    if (current === 'dielectric') return { material: 'dielectric' as const, epsR: scene.params.epsR, sigma: 0 };
+    return { material: 'air' as const, epsR: 1, sigma: 0 };
+  };
+
   const pushSources = () => {
     backend.setSources(sourcesFromScene(scene));
     scheduleHash();
@@ -177,12 +204,13 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     e.preventDefault();
     const p = cellOf(e);
     if (PAINT.includes(tool)) {
-      const material = tool as MaterialName;
+      const spec = brushSpec(tool);
       const radius = brushRadius(e.pointerType);
       const shape = {
         kind: 'polyline' as const,
-        material,
-        epsR: scene.params.epsR,
+        material: spec.material,
+        epsR: spec.epsR,
+        sigma: spec.sigma,
         x: p.x,
         y: p.y,
         radius,
@@ -190,7 +218,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       };
       scene.shapes.push(shape);
       stroke = shape;
-      backend.stampDisk(p.x, p.y, radius, materialWord(material, scene.params.epsR));
+      backend.stampDisk(p.x, p.y, radius, materialWord(spec.material, spec.epsR, spec.sigma));
       moveRing(e);
       return;
     }
@@ -250,7 +278,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       const prev = pts[pts.length - 1];
       if (!prev || Math.hypot(p.x - prev[0], p.y - prev[1]) > radius * 0.35) {
         if (pts.length < 8000) pts.push([p.x, p.y]);
-        backend.stampDisk(p.x, p.y, radius, materialWord(stroke.material, stroke.epsR));
+        backend.stampDisk(p.x, p.y, radius, materialWord(stroke.material, stroke.epsR, stroke.sigma));
       }
       return;
     }
@@ -288,7 +316,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   for (const btn of ui.tools) {
     btn.addEventListener('click', () => setTool(btn.dataset.tool as Tool));
   }
-  setTool('pec');
+  setTool('sine');
 
   ui.preset.addEventListener('change', () => {
     demoCancelled = true;
@@ -312,9 +340,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   });
 
   ui.view.addEventListener('click', () => {
-    scene.params.view = scene.params.view === 'energy' ? 'ez' : 'energy';
-    ui.view.textContent = scene.params.view === 'energy' ? '|E|' : 'Ez';
-    ui.view.setAttribute('aria-pressed', scene.params.view === 'energy' ? 'true' : 'false');
+    host.setView(scene.params.view === 'energy' ? 'ez' : 'energy');
     scheduleHash();
   });
   ui.pause.addEventListener('click', () => {
@@ -332,6 +358,24 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     }
     pushSources();
     toast(ui, 'Fields cleared');
+  });
+  ui.plan.addEventListener('click', () => ui.planFile.click());
+  ui.planFile.addEventListener('change', () => {
+    const file = ui.planFile.files?.[0];
+    ui.planFile.value = '';
+    if (!file) return;
+    const kind: WallKind = tool === 'concrete' ? 'concrete' : 'drywall';
+    rasterizePlanImage(file, grid.width, grid.height, kind)
+      .then((words) => {
+        backend.setMaterials(words);
+        scene.shapes = [maskFromMaterials(words, kind)];
+        scene.params.preset = 'wifi';
+        scene.params.view = 'energy';
+        host.setView('energy');
+        scheduleHash();
+        toast(ui, kind === 'concrete' ? 'plan → concrete' : 'plan → drywall');
+      })
+      .catch(() => toast(ui, 'plan failed'));
   });
   ui.copy.addEventListener('click', async () => {
     scene.params.simTime = backend.time;
@@ -386,8 +430,14 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
 }
 
 async function initialScene(w: number, h: number): Promise<Scene> {
+  const search = new URLSearchParams(location.search);
+  if (search.get('demo') === '1') {
+    const scene = presetWifi(w, h);
+    scene.params.view = 'ez';
+    return scene;
+  }
   const hash = location.hash.startsWith('#s=') ? location.hash.slice(3) : '';
-  if (hash && !new URLSearchParams(location.search).has('demo')) {
+  if (hash && !search.has('demo')) {
     try {
       const scene = await decodeScene(hash);
       if (scene.grid.width !== w || scene.grid.height !== h) return scaleScene(scene, w, h);
@@ -396,7 +446,7 @@ async function initialScene(w: number, h: number): Promise<Scene> {
       /* fall through to a preset */
     }
   }
-  const preset = new URLSearchParams(location.search).get('preset') ?? 'double-slit';
+  const preset = search.get('preset') ?? 'wifi';
   return presetById(preset, w, h);
 }
 
@@ -427,40 +477,34 @@ function scaleScene(scene: Scene, w: number, h: number): Scene {
   };
 }
 
-function ensureSlitShapes(scene: Scene, slits: SlitRect[]) {
-  const has = scene.shapes.some((s) => s.material === 'air' && s.kind === 'rect');
-  if (has) return;
-  for (const s of slits) {
-    scene.shapes.push({ kind: 'rect', material: 'air', x: s.x, y: s.y, w: s.w, h: s.h });
-  }
-}
-
 function buildChrome(root: HTMLElement, scene: Scene) {
   root.insertAdjacentHTML(
     'beforeend',
     `
     <header class="hud">
-      <h1 class="mark">Maxwell <span>sandbox</span></h1>
-      <p class="sub">2D FDTD · TMz · Yee grid · CPML</p>
+      <h1 class="mark">maxwell <span>// wi-fi</span></h1>
+      <p class="sub">where does your wi-fi die?</p>
       <p class="blurb"></p>
     </header>
     <div class="stats"><strong class="fps">— fps</strong><div class="grid"></div></div>
-    <div class="legend"><span class="neg"><i></i>−Ez</span><span class="pos"><i></i>+Ez</span></div>
+    <div class="legend">dark = dead zone</div>
     <div id="ring" hidden></div>
     <div class="toolbar" role="toolbar" aria-label="Simulation controls">
       <select class="preset" aria-label="Preset"></select>
       <div class="group" role="group" aria-label="Brush">
-        <button class="tool" data-tool="air" type="button">Air</button>
-        <button class="tool" data-tool="pec" type="button">Metal</button>
-        <button class="tool" data-tool="dielectric" type="button">Glass</button>
+        <button class="tool" data-tool="air" type="button">air</button>
+        <button class="tool" data-tool="pec" type="button">metal</button>
+        <button class="tool" data-tool="drywall" type="button">drywall</button>
+        <button class="tool" data-tool="concrete" type="button">concrete</button>
+        <button class="tool" data-tool="dielectric" type="button">glass</button>
       </div>
       <label class="slider">ε<sub>r</sub> <b class="eps-label">4.0</b>
         <input class="eps" type="range" min="1" max="10" step="0.1" value="${scene.params.epsR}" aria-label="Relative permittivity" />
       </label>
       <div class="group" role="group" aria-label="Source">
-        <button class="tool" data-tool="sine" type="button">Point</button>
-        <button class="tool" data-tool="gaussian" type="button">Pulse</button>
-        <button class="tool" data-tool="line" type="button">Line</button>
+        <button class="tool" data-tool="sine" type="button">router</button>
+        <button class="tool" data-tool="gaussian" type="button">pulse</button>
+        <button class="tool" data-tool="line" type="button">line</button>
       </div>
       <label class="slider"><b class="freq-label">32 / λ</b>
         <input class="freq" type="range" min="12" max="80" step="1" value="${scene.params.cellsPerLambda}" aria-label="Cells per wavelength" />
@@ -468,10 +512,12 @@ function buildChrome(root: HTMLElement, scene: Scene) {
       <label class="slider steer-wrap">steer <b class="steer-label">0°</b>
         <input class="steer" type="range" min="-60" max="60" step="1" value="${scene.params.steerDeg}" aria-label="Array steering angle" />
       </label>
-      <button class="act view" type="button" aria-pressed="false">Ez</button>
-      <button class="act pause" type="button" aria-pressed="false">Pause</button>
-      <button class="act clear" type="button">Clear</button>
-      <button class="copy" type="button">Copy link</button>
+      <button class="act plan" type="button">plan</button>
+      <input class="plan-file" type="file" accept="image/*" hidden />
+      <button class="act view" type="button" aria-pressed="true">heat</button>
+      <button class="act pause" type="button" aria-pressed="false">pause</button>
+      <button class="act clear" type="button">clear</button>
+      <button class="copy" type="button">copy link</button>
     </div>
     <div class="toast" role="status"></div>
     `,
@@ -497,6 +543,8 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     pause: root.querySelector<HTMLButtonElement>('.pause')!,
     clear: root.querySelector<HTMLButtonElement>('.clear')!,
     copy: root.querySelector<HTMLButtonElement>('.copy')!,
+    plan: root.querySelector<HTMLButtonElement>('.plan')!,
+    planFile: root.querySelector<HTMLInputElement>('.plan-file')!,
     blurb: root.querySelector<HTMLElement>('.blurb')!,
     fps: root.querySelector<HTMLElement>('.fps')!,
     gridLabel: root.querySelector<HTMLElement>('.grid')!,

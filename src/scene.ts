@@ -3,22 +3,30 @@ import {
   DEFAULT_EPS,
   DEFAULT_GAIN,
   DEFAULT_STEPS_PER_FRAME,
+  CONCRETE,
+  DRYWALL,
   MAT_AIR,
   MAT_DIELECTRIC,
   MAT_PEC,
+  WIFI_CELLS_PER_LAMBDA,
   arrayPhase,
   omegaFromCellsPerLambda,
   packMaterial,
 } from './sim/constants';
+import { base64urlDecode } from './codec';
 import { paintDisk, paintPolyline, paintRect } from './sim/paint';
 import type { SourceSpec } from './sim/types';
 
 export type MaterialName = 'air' | 'pec' | 'dielectric';
 
 export interface Shape {
-  kind: 'rect' | 'disk' | 'polyline';
+  kind: 'rect' | 'disk' | 'polyline' | 'mask';
   material: MaterialName;
   epsR?: number;
+  /** Normalized conductivity. 0 is lossless. See DRYWALL / CONCRETE. */
+  sigma?: number;
+  /** Row-major bitset, base64url. Set cells become this shape's material. */
+  bits?: string;
   x: number;
   y: number;
   w?: number;
@@ -63,18 +71,35 @@ export interface Scene {
   params: SceneParams;
 }
 
-export function materialWord(material: MaterialName, epsR = 1): number {
-  if (material === 'pec') return packMaterial(MAT_PEC, 1);
-  if (material === 'dielectric') return packMaterial(MAT_DIELECTRIC, Math.min(10, Math.max(1, epsR)));
-  return packMaterial(MAT_AIR, 1);
+export function materialWord(material: MaterialName, epsR = 1, sigma = 0): number {
+  if (material === 'pec') return packMaterial(MAT_PEC, 1, 0);
+  if (material === 'dielectric') return packMaterial(MAT_DIELECTRIC, Math.min(10, Math.max(1, epsR)), sigma);
+  return packMaterial(MAT_AIR, 1, 0);
+}
+
+function paintMask(mat: Uint32Array, width: number, height: number, bits: string, word: number) {
+  let bytes: Uint8Array;
+  try {
+    bytes = base64urlDecode(bits);
+  } catch {
+    return;
+  }
+  const n = Math.min(mat.length, width * height);
+  for (let i = 0; i < n; i++) {
+    const byte = bytes[i >> 3];
+    if (byte === undefined) break;
+    if (byte & (1 << (i & 7))) mat[i] = word;
+  }
 }
 
 export function rasterize(scene: Scene): Uint32Array {
   const { width, height } = scene.grid;
   const mat = new Uint32Array(width * height);
   for (const shape of scene.shapes) {
-    const word = materialWord(shape.material, shape.epsR);
-    if (shape.kind === 'rect') {
+    const word = materialWord(shape.material, shape.epsR, shape.sigma ?? 0);
+    if (shape.kind === 'mask' && shape.bits) {
+      paintMask(mat, width, height, shape.bits, word);
+    } else if (shape.kind === 'rect') {
       paintRect(mat, width, height, shape.x, shape.y, shape.w ?? 0, shape.h ?? 0, word);
     } else if (shape.kind === 'disk') {
       paintDisk(mat, width, height, shape.x, shape.y, shape.r ?? 4, word);
@@ -137,6 +162,32 @@ function baseParams(preset: string, extra: Partial<SceneParams> = {}): ScenePara
   };
 }
 
+/**
+ * Opening frame of `?demo=1`: a line source already running, no wall yet.
+ * The source sits close enough that, at 60fps and 4 steps, the wave reaches
+ * the slit plane about a third of a second after the wall finishes.
+ */
+export function presetDemoOpen(w: number, h: number): Scene {
+  const wall = wallGeom(w, h);
+  const x = Math.max(Math.round(w * 0.08), wall.x - Math.round(w * 0.18));
+  return {
+    version: 1,
+    grid: { width: w, height: h },
+    shapes: [],
+    sources: [
+      {
+        kind: 'line',
+        x,
+        y: Math.round(h * 0.06),
+        x2: x,
+        y2: Math.round(h * 0.94),
+        amplitude: 0.055,
+      },
+    ],
+    params: baseParams('double-slit', { cellsPerLambda: 28 }),
+  };
+}
+
 /** Solid PEC screen. The demo opens slits in it. */
 export function presetSolidWall(w: number, h: number): Scene {
   const wall = wallGeom(w, h);
@@ -170,7 +221,7 @@ export function slitRects(w: number, h: number): SlitRect[] {
   ];
 }
 
-function wallGeom(w: number, h: number) {
+export function wallGeom(w: number, h: number) {
   return {
     x: Math.round(w * 0.4),
     w: Math.max(14, Math.round(w * 0.018)),
@@ -333,41 +384,98 @@ export function presetPatch(w: number, h: number): Scene {
   };
 }
 
+function wallBand(x: number, y: number, w: number, h: number, concrete: boolean): Shape {
+  const spec = concrete ? CONCRETE : DRYWALL;
+  return { kind: 'rect', material: 'dielectric', epsR: spec.epsR, sigma: spec.sigma, x, y, w, h };
+}
+
+/**
+ * Sample apartment. The grid is the plan: 16 cells is one 12.5 cm wavelength,
+ * so 1024 cells is 8.0 m. Outer walls and the structural wall are concrete;
+ * the partitions are drywall. The router sits in the large room.
+ */
+export function presetWifi(w: number, h: number): Scene {
+  const x0 = 0.08 * w;
+  const y0 = 0.08 * h;
+  const x1 = 0.92 * w;
+  const y1 = 0.92 * h;
+  const tC = Math.max(4, Math.round(0.016 * w));
+  const tD = Math.max(2, Math.round(0.008 * w));
+  const shapes: Shape[] = [
+    wallBand(x0, y0, x1 - x0, tC, true),
+    wallBand(x0, y1 - tC, 0.4 * w - x0, tC, true),
+    wallBand(0.5 * w, y1 - tC, x1 - 0.5 * w, tC, true),
+    wallBand(x0, y0, tC, y1 - y0, true),
+    wallBand(x1 - tC, y0, tC, y1 - y0, true),
+    wallBand(0.42 * w, y0, tC, 0.34 * h, true),
+    wallBand(0.42 * w, 0.52 * h, tC, y1 - 0.52 * h, true),
+    wallBand(x0, 0.5 * h, 0.28 * w, tD, false),
+    wallBand(0.48 * w, 0.5 * h, 0.2 * w, tD, false),
+    wallBand(0.76 * w, 0.5 * h, x1 - 0.76 * w, tD, false),
+    wallBand(0.7 * w, y0, tD, 0.3 * h, false),
+  ];
+  return {
+    version: 1,
+    grid: { width: w, height: h },
+    shapes,
+    sources: [{ kind: 'sine', x: 0.62 * w, y: 0.3 * h, amplitude: 1.2 }],
+    params: baseParams('wifi', {
+      cellsPerLambda: WIFI_CELLS_PER_LAMBDA,
+      epsR: DRYWALL.epsR,
+      view: 'energy',
+    }),
+  };
+}
+
 export const PRESETS: { id: string; label: string; blurb: string; build: (w: number, h: number) => Scene }[] = [
   {
+    id: 'wifi',
+    label: 'wi-fi',
+    blurb: '2.4 GHz router. dark rooms are dead zones. 16 cells = 12.5 cm.',
+    build: presetWifi,
+  },
+  {
     id: 'double-slit',
-    label: 'Double slit',
-    blurb: 'Two slits, then a glass slab that shortens the wavelength',
+    label: 'double slit',
+    blurb: 'two slits, then a glass slab',
     build: presetDoubleSlit,
   },
   {
     id: 'phased-array',
-    label: 'Phased array',
-    blurb: 'Nine elements, reflector a quarter-wave back. Steer with the slider.',
+    label: 'phased array',
+    blurb: 'nine elements. steer with the slider.',
     build: presetPhased,
   },
   {
     id: 'microstrip',
-    label: 'Microstrip bend',
-    blurb: '2D stand-in for a microstrip: the 90° corner radiates',
+    label: 'pcb bend',
+    blurb: '2d stand-in for a microstrip. the corner radiates.',
     build: presetMicrostrip,
   },
   {
     id: 'reflector',
-    label: 'Parabolic reflector',
-    blurb: 'Source at the focus. The parabola sends a beam to the right.',
+    label: 'reflector',
+    blurb: 'source at the focus.',
     build: presetReflector,
   },
   {
     id: 'patch',
-    label: 'Patch',
-    blurb: '2D analogue of a patch: metal on glass, fed at one edge',
+    label: 'patch',
+    blurb: 'metal on glass, fed at one edge.',
     build: presetPatch,
   },
 ];
 
+const PRESET_ALIASES: Record<string, string> = {
+  'pcb-bend': 'microstrip',
+  pcb: 'microstrip',
+  floorplan: 'wifi',
+  'wi-fi': 'wifi',
+};
+
 export function presetById(id: string, w: number, h: number): Scene {
-  const found = PRESETS.find((p) => p.id === id) ?? PRESETS[0];
+  const canonical = PRESET_ALIASES[id] ?? id;
+  const found = PRESETS.find((p) => p.id === canonical) ?? PRESETS[0];
   return found.build(w, h);
 }
 

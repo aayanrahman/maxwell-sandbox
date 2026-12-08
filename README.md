@@ -1,8 +1,14 @@
 # Maxwell sandbox
 
-A real-time 2D electromagnetic wave toy. Paint metal and glass, drop a source, and watch the field diffract, reflect, and steer. The solver is a TMz FDTD leapfrog on a Yee grid, running in a WebGPU compute shader.
+where does your wi-fi die? The page opens on a floor plan with a 2.4 GHz router. Walls are drywall or concrete (permittivity plus a loss term). The picture is a phosphor scope: green on black, with a running average of |Ez|² so the dark rooms are the dead zones.
 
-It opens straight into a running double-slit scene. No settings wall.
+It is a 2D TMz FDTD leapfrog on a Yee grid, on your GPU. No settings wall.
+
+## Floor-plan scale
+
+Free-space wavelength at 2.4 GHz is 12.5 cm. The solver keeps 16 cells per that wavelength, so one cell is 7.8125 mm. A 1024-cell grid is an 8.0 m apartment; a 512-cell grid is 4.0 m of the same plan. Outer walls and the structural wall are concrete (εr 6.5, normalized σ 0.25). Partitions are drywall (εr 2.5, σ 0.02). σ here is the code conductivity with ε0 = 1, chosen so a wall a few centimetres thick actually attenuates the wave. `plan` uploads a drawing and thresholds dark pixels into whichever of those two you have selected.
+
+The sample plan is built in, so the page works with nothing uploaded.
 
 The stills below were taken in Chrome on SwiftShader (a software GPU) at 512², so the wave has only had a few seconds to travel. On a laptop GPU the same scenes fill the grid much faster.
 
@@ -18,26 +24,36 @@ Everything is pointer-driven, so a finger works the same way a mouse does.
 
 | Control | What it does |
 | --- | --- |
-| **Air / Metal / Glass** | Brush. Drag on the field to paint. Glass uses the εr slider (1–10). Air is the eraser. |
-| **Point / Pulse / Line** | Sources. Click to place, drag to move. Point is a continuous sine, Pulse is a gaussian burst, Line is a sine current sheet (drag out its length). |
-| **εr** | Relative permittivity of the glass you are about to paint. |
-| **cells / λ** | Frequency, in grid cells per vacuum wavelength. Default is around 30, which is a sane sampling of the wave. |
-| **steer** | Phased-array preset only. Sweeps the beam across ±60°. Phase of element *i* is −k (y − y0) sin θ. |
-| **Ez / \|E\|** | Signed field (blue negative, red positive) or an energy view of Ez². |
-| **Pause, Clear** | Clear zeros the fields and replays pulses. Geometry stays. Pick the preset again to restore the original shapes. |
-| **Copy link** | The scene (shapes, sources, sliders) is deflated and written into the URL hash. |
+| **air / metal / drywall / concrete / glass** | Brush. Drywall and concrete carry loss. Glass uses the εr slider (1–10) and is lossless. |
+| **router / pulse / line** | Sources. Click to place, drag to move. Router is a continuous sine. |
+| **plan** | Upload a floor drawing. Dark lines become the selected wall type. |
+| **cells / λ** | Frequency, in grid cells per vacuum wavelength. The wi-fi plan uses 16. |
+| **steer** | Phased-array preset only. |
+| **trace / heat** | Trace is the live field with a phosphor trail. Heat is the running average of \|Ez\|². |
+| **pause, clear** | Clear zeros the fields. Geometry stays. |
+| **copy link** | The scene is deflated into the URL hash. |
 
 The readout in the corner is frames per second and the grid size. Laptops get 1024×1024. A phone-sized window with a coarse pointer gets 512×512 so the step stays interactive.
 
 ## Presets
 
-1. **Double slit.** A metal screen with two openings, a line source on the left, and a glass slab (εr = 4) on the right. The fringes are visible in the air gap; inside the glass the wavelength shortens.
-2. **Phased array.** Nine point sources in front of a metal reflector placed a quarter wavelength behind them. The steer slider sets the per-element phase and the beam sweeps.
-3. **Microstrip bend.** This is a **2D stand-in**, not a 3D microstrip. A dielectric strip (εr = 6) runs horizontally and turns 90°. The guided wave throws energy off the corner. A real microstrip has a ground plane, a substrate thickness, and a trace width that set Z0; none of that is in this model.
-4. **Parabolic reflector.** A metal parabola with the source at the focus. The reflected field leaves as a beam.
-5. **Patch.** A metal rectangle on a dielectric block, fed at one edge. It is a 2D scattering picture of a patch, not a cavity model with a radiation conductance.
+The page opens on **wi-fi**. The others are the same solver, kept as follow-ups. The pcb bend is a 2D stand-in for a microstrip: the corner radiates, it is not a stackup.
 
-`?demo=1` plays a short script for a screen recording: a solid wall, the slits being drawn open, then the array steering from −60° to +60°. Any tap cancels it.
+`?demo=1` is the 10-second clip. Frame 0 is the floor plan with the router already on. At 3 seconds the view switches from the live trace to the heat map. Any tap cancels it.
+
+Stable links:
+
+| Scene | Link |
+| --- | --- |
+| Wi-fi floor plan | `?preset=wifi` |
+| Double slit | `?preset=double-slit` |
+| Phased array | `?preset=phased-array` |
+| PCB bend | `?preset=pcb-bend` |
+| Parabolic reflector | `?preset=reflector` |
+| Patch | `?preset=patch` |
+| Launch clip | `?demo=1` |
+
+A copied link is the same scene in the URL hash (`#s=…`). Add `&steer=30` to open the array mid-sweep.
 
 ## How the solver works
 

@@ -83,7 +83,10 @@ fn ca_cb(word: u32) -> vec2f {
     let milli = (word >> 8u) & 0xFFFFu;
     eps = max(f32(milli) / 1000.0, 1.0);
   }
-  return vec2f(1.0, params.dt / eps);
+  let sig = f32((word >> 24u) & 0xFFu) / 200.0;
+  let s = sig * params.dt / (2.0 * eps);
+  let den = 1.0 + s;
+  return vec2f((1.0 - s) / den, (params.dt / eps) / den);
 }
 
 @compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
@@ -209,13 +212,14 @@ struct Params {
   gain: f32,
   view_mode: u32,
   show_mat: u32,
-  pad0: u32,
+  persist_keep: f32,
   pad1: u32,
 }
 
 @group(0) @binding(0) var<storage, read> params: Params;
 @group(0) @binding(1) var<storage, read> ez: array<f32>;
 @group(0) @binding(2) var<storage, read> material: array<u32>;
+@group(0) @binding(3) var<storage, read> persist: array<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4f,
@@ -261,6 +265,27 @@ fn sample_mat(x: i32, y: i32) -> u32 {
   return material[at(u32(xx), u32(yy))];
 }
 
+fn sample_persist(x: i32, y: i32) -> f32 {
+  let w = i32(params.width);
+  let h = i32(params.height);
+  let xx = clamp(x, 0, w - 1);
+  let yy = clamp(y, 0, h - 1);
+  return persist[at(u32(xx), u32(yy))];
+}
+
+fn phosphor(hot: f32) -> vec3f {
+  let core = hot * hot;
+  return vec3f(0.04 * hot + 0.25 * core, 0.62 * hot + 0.9 * core, 0.1 * hot + 0.28 * core);
+}
+
+fn is_edge(x: i32, y: i32, kind: u32) -> f32 {
+  if ((sample_mat(x - 1, y) & 0xFFu) != kind) { return 1.0; }
+  if ((sample_mat(x + 1, y) & 0xFFu) != kind) { return 1.0; }
+  if ((sample_mat(x, y - 1) & 0xFFu) != kind) { return 1.0; }
+  if ((sample_mat(x, y + 1) & 0xFFu) != kind) { return 1.0; }
+  return 0.0;
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4f {
   let w = i32(params.width);
@@ -271,60 +296,66 @@ fn fs(in: VsOut) -> @location(0) vec4f {
   let e = sample_ez(x, y);
   let word = sample_mat(x, y);
   let kind = word & 0xFFu;
+  let trail = sample_persist(x, y);
+  let amp = abs(e) * params.gain;
+
+  var hot: f32;
+  if (params.view_mode == 1u) {
+    // Running |Ez|^2. Dark cells are the dead zones.
+    hot = 1.0 - exp(-trail * params.gain * 18.0);
+  } else {
+    hot = 1.0 - exp(-(amp + trail * params.gain * 4.0));
+  }
+
+  var color = phosphor(hot);
 
   if (params.show_mat != 0u && kind == 1u) {
-    var edge = 0.0;
-    if ((sample_mat(x - 1, y) & 0xFFu) != 1u) { edge = 1.0; }
-    if ((sample_mat(x + 1, y) & 0xFFu) != 1u) { edge = 1.0; }
-    if ((sample_mat(x, y - 1) & 0xFFu) != 1u) { edge = 1.0; }
-    if ((sample_mat(x, y + 1) & 0xFFu) != 1u) { edge = 1.0; }
-    let shade = 0.62 + 0.14 * (1.0 - uv.y) + 0.05 * (1.0 - uv.x);
-    let silver = vec3f(shade * 0.86, shade * 0.88, shade * 0.92);
-    let rim = vec3f(0.95, 0.96, 0.98) * edge;
-    return vec4f(mix(silver, rim, 0.55 * edge), 1.0);
-  }
-
-  let glow = (
-    abs(e)
-    + abs(sample_ez(x + 2, y))
-    + abs(sample_ez(x - 2, y))
-    + abs(sample_ez(x, y + 2))
-    + abs(sample_ez(x, y - 2))
-  ) * 0.2;
-
-  var color: vec3f;
-  if (params.view_mode == 1u) {
-    let mag = e * e;
-    let t = 1.0 - exp(-mag * params.gain * 0.85);
-    color = mix(vec3f(0.025, 0.028, 0.04), vec3f(0.95, 0.42, 0.12), smoothstep(0.0, 0.7, t));
-    color = mix(color, vec3f(1.0, 0.95, 0.88), smoothstep(0.45, 1.0, t));
-    color = color + vec3f(1.0, 0.75, 0.45) * glow * glow * params.gain * 0.15;
-  } else {
-    let s = e * params.gain;
-    let tone = 1.0 - exp(-abs(s));
-    let hot = tone * tone;
-    if (s >= 0.0) {
-      color = mix(vec3f(0.03, 0.034, 0.05), vec3f(0.86, 0.16, 0.18), tone);
-      color = color + vec3f(1.0, 0.78, 0.62) * hot * 0.72;
-    } else {
-      color = mix(vec3f(0.03, 0.034, 0.05), vec3f(0.20, 0.42, 0.96), tone);
-      color = color + vec3f(0.72, 0.86, 1.0) * hot * 0.6;
+    let edge = is_edge(x, y, 1u);
+    color = vec3f(0.02, 0.16, 0.05) + vec3f(0.25, 0.85, 0.35) * edge;
+  } else if (params.show_mat != 0u && kind == 2u) {
+    let sig = f32((word >> 24u) & 0xFFu) / 200.0;
+    if (sig > 0.0) {
+      let edge = is_edge(x, y, 2u);
+      let ink = vec3f(0.015, 0.09 + sig * 0.25, 0.03) + vec3f(0.12, 0.45, 0.16) * edge;
+      color = mix(color, ink, 0.72);
     }
-    let bloom = 1.0 - exp(-glow * params.gain);
-    color = color + vec3f(0.85, 0.88, 0.95) * bloom * bloom * 0.28;
   }
 
-  if (params.show_mat != 0u && kind == 2u) {
-    let milli = f32((word >> 8u) & 0xFFFFu) / 1000.0;
-    let strength = clamp((milli - 1.0) / 9.0, 0.0, 1.0);
-    let glass = vec3f(0.55, 0.82, 0.9);
-    let mix_amt = 0.36 + 0.38 * strength;
-    color = mix(color, color * glass + glass * 0.12, mix_amt);
-  }
+  let scan = select(0.86, 1.0, (u32(y) & 1u) == 1u);
+  let grain = fract(sin(f32(x) * 12.9898 + f32(y) * 78.233 + params.time * 0.15) * 43758.5453);
+  color = color * scan + vec3f(0.0, (grain - 0.5) * 0.035, 0.0);
+  return vec4f(color, 1.0);
+}
+`;
 
-  let vx = uv.x * 2.0 - 1.0;
-  let vy = uv.y * 2.0 - 1.0;
-  let vignette = 1.0 - 0.18 * smoothstep(0.7, 1.25, vx * vx + vy * vy);
-  return vec4f(color * vignette, 1.0);
+/** Exponential moving average of Ez². The heatmap and the phosphor trail both read this. */
+export const persistShader = /* wgsl */ `
+struct Params {
+  width: u32,
+  height: u32,
+  pml_y_offset: u32,
+  n_sources: u32,
+  dt: f32,
+  db: f32,
+  time: f32,
+  gain: f32,
+  view_mode: u32,
+  show_mat: u32,
+  persist_keep: f32,
+  pad1: u32,
+}
+@group(0) @binding(0) var<storage, read> params: Params;
+@group(0) @binding(1) var<storage, read> ez: array<f32>;
+@group(0) @binding(2) var<storage, read_write> persist: array<f32>;
+
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn update_persist(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= params.width || y >= params.height) { return; }
+  let id = y * params.width + x;
+  let e = ez[id];
+  let keep = clamp(params.persist_keep, 0.0, 0.999);
+  persist[id] = keep * persist[id] + (1.0 - keep) * e * e;
 }
 `;

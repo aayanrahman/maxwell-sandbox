@@ -1,7 +1,7 @@
 import { COURANT, DT, DX, MAX_SOURCES, MU } from './constants';
 import { paintDisk, paintRect } from './paint';
 import { buildPmlTables } from './pml';
-import { renderShader, shaderSource } from './shaders';
+import { persistShader, renderShader, shaderSource } from './shaders';
 import { WebGPUUnavailableError, type GridConfig, type MaxwellBackend, type RenderView, type SourceSpec } from './types';
 
 const PARAM_BYTES = 48;
@@ -42,14 +42,17 @@ export class WebGPUBackend implements MaxwellBackend {
   private readonly psiEBuf: GPUBuffer;
   private readonly matBuf: GPUBuffer;
   private readonly srcBuf: GPUBuffer;
+  private readonly persistBuf: GPUBuffer;
 
   private readonly hPipeline: GPUComputePipeline;
   private readonly ePipeline: GPUComputePipeline;
+  private readonly pPipeline: GPUComputePipeline;
   private readonly renderPipeline: GPURenderPipeline;
   private readonly bg0: GPUBindGroup;
   private readonly bgH: GPUBindGroup;
   private readonly bgEmpty: GPUBindGroup;
   private readonly bgE: GPUBindGroup;
+  private readonly bgP: GPUBindGroup;
   private readonly bgRender: GPUBindGroup;
   private readonly wgx: number;
   private readonly wgy: number;
@@ -63,11 +66,13 @@ export class WebGPUBackend implements MaxwellBackend {
     pipelines: {
       h: GPUComputePipeline;
       e: GPUComputePipeline;
+      p: GPUComputePipeline;
       render: GPURenderPipeline;
       bg0: GPUBindGroup;
       bgH: GPUBindGroup;
       bgEmpty: GPUBindGroup;
       bgE: GPUBindGroup;
+      bgP: GPUBindGroup;
       bgRender: GPUBindGroup;
     },
     buffers: {
@@ -80,6 +85,7 @@ export class WebGPUBackend implements MaxwellBackend {
       psiE: GPUBuffer;
       mat: GPUBuffer;
       src: GPUBuffer;
+      persist: GPUBuffer;
     },
   ) {
     this.device = device;
@@ -98,13 +104,16 @@ export class WebGPUBackend implements MaxwellBackend {
     this.psiEBuf = buffers.psiE;
     this.matBuf = buffers.mat;
     this.srcBuf = buffers.src;
+    this.persistBuf = buffers.persist;
     this.hPipeline = pipelines.h;
     this.ePipeline = pipelines.e;
+    this.pPipeline = pipelines.p;
     this.renderPipeline = pipelines.render;
     this.bg0 = pipelines.bg0;
     this.bgH = pipelines.bgH;
     this.bgEmpty = pipelines.bgEmpty;
     this.bgE = pipelines.bgE;
+    this.bgP = pipelines.bgP;
     this.bgRender = pipelines.bgRender;
     this.paramU = new Uint32Array(this.paramData);
     this.paramF = new Float32Array(this.paramData);
@@ -124,11 +133,17 @@ export class WebGPUBackend implements MaxwellBackend {
 
     const module = device.createShaderModule({ label: 'fdtd', code: shaderSource });
     const drawModule = device.createShaderModule({ label: 'draw', code: renderShader });
-    const compiled = await Promise.all([module.getCompilationInfo(), drawModule.getCompilationInfo()]);
+    const persistModule = device.createShaderModule({ label: 'persist', code: persistShader });
+    const compiled = await Promise.all([
+      module.getCompilationInfo(),
+      drawModule.getCompilationInfo(),
+      persistModule.getCompilationInfo(),
+    ]);
+    const names = ['fdtd', 'draw', 'persist'];
     const messages = compiled.flatMap((info, i) =>
       info.messages
         .filter((m) => m.type === 'error')
-        .map((m) => `${i === 0 ? 'fdtd' : 'draw'}:${m.lineNum}:${m.linePos} ${m.message}`),
+        .map((m) => `${names[i]}:${m.lineNum}:${m.linePos} ${m.message}`),
     );
     if (messages.length) throw new Error(messages.join('\n'));
 
@@ -151,6 +166,7 @@ export class WebGPUBackend implements MaxwellBackend {
     const psiEBuf = field('psiE', n * 8);
     const matBuf = field('material', n * 4);
     const srcBuf = field('sources', MAX_SOURCES * SOURCE_STRIDE);
+    const persistBuf = field('persist', n * 4);
 
     const ro = (binding: number, visibility: GPUShaderStageFlags) => ({
       binding,
@@ -182,7 +198,12 @@ export class WebGPUBackend implements MaxwellBackend {
         ro(0, GPUShaderStage.FRAGMENT),
         ro(1, GPUShaderStage.FRAGMENT),
         ro(2, GPUShaderStage.FRAGMENT),
+        ro(3, GPUShaderStage.FRAGMENT),
       ],
+    });
+    const groupP = device.createBindGroupLayout({
+      label: 'persist',
+      entries: [ro(0, GPUShaderStage.COMPUTE), ro(1, GPUShaderStage.COMPUTE), rw(2)],
     });
 
     const bg0 = device.createBindGroup({
@@ -219,6 +240,15 @@ export class WebGPUBackend implements MaxwellBackend {
         { binding: 0, resource: { buffer: paramBuf } },
         { binding: 1, resource: { buffer: ezBuf } },
         { binding: 2, resource: { buffer: matBuf } },
+        { binding: 3, resource: { buffer: persistBuf } },
+      ],
+    });
+    const bgP = device.createBindGroup({
+      layout: groupP,
+      entries: [
+        { binding: 0, resource: { buffer: paramBuf } },
+        { binding: 1, resource: { buffer: ezBuf } },
+        { binding: 2, resource: { buffer: persistBuf } },
       ],
     });
 
@@ -231,6 +261,11 @@ export class WebGPUBackend implements MaxwellBackend {
       label: 'update-e',
       layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupEmpty, groupE] }),
       compute: { module, entryPoint: 'update_e' },
+    });
+    const pPipeline = await device.createComputePipelineAsync({
+      label: 'persist',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [groupP] }),
+      compute: { module: persistModule, entryPoint: 'update_persist' },
     });
     const renderPipeline = await device.createRenderPipelineAsync({
       label: 'draw',
@@ -246,8 +281,8 @@ export class WebGPUBackend implements MaxwellBackend {
       format,
       canvas,
       grid,
-      { h: hPipeline, e: ePipeline, render: renderPipeline, bg0, bgH, bgEmpty, bgE, bgRender },
-      { param: paramBuf, pml: pmlBuf, ez: ezBuf, hx: hxBuf, hy: hyBuf, psiH: psiHBuf, psiE: psiEBuf, mat: matBuf, src: srcBuf },
+      { h: hPipeline, e: ePipeline, p: pPipeline, render: renderPipeline, bg0, bgH, bgEmpty, bgE, bgP, bgRender },
+      { param: paramBuf, pml: pmlBuf, ez: ezBuf, hx: hxBuf, hy: hyBuf, psiH: psiHBuf, psiE: psiEBuf, mat: matBuf, src: srcBuf, persist: persistBuf },
     );
   }
 
@@ -318,6 +353,9 @@ export class WebGPUBackend implements MaxwellBackend {
       pass.setBindGroup(1, this.bgEmpty);
       pass.setBindGroup(2, this.bgE);
       pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.setPipeline(this.pPipeline);
+      pass.setBindGroup(0, this.bgP);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
       pass.end();
       this.device.queue.submit([enc.finish()]);
     }
@@ -330,6 +368,7 @@ export class WebGPUBackend implements MaxwellBackend {
     enc.clearBuffer(this.hyBuf);
     enc.clearBuffer(this.psiHBuf);
     enc.clearBuffer(this.psiEBuf);
+    enc.clearBuffer(this.persistBuf);
     this.device.queue.submit([enc.finish()]);
     this.time = 0;
   }
@@ -346,7 +385,7 @@ export class WebGPUBackend implements MaxwellBackend {
           view: this.context.getCurrentTexture().createView(),
           loadOp: 'clear',
           storeOp: 'store',
-          clearValue: { r: 0.02, g: 0.024, b: 0.035, a: 1 },
+          clearValue: { r: 0.012, g: 0.02, b: 0.014, a: 1 },
         },
       ],
     });
@@ -387,6 +426,7 @@ export class WebGPUBackend implements MaxwellBackend {
       this.psiEBuf,
       this.matBuf,
       this.srcBuf,
+      this.persistBuf,
     ]) {
       buf.destroy();
     }
@@ -415,6 +455,8 @@ export class WebGPUBackend implements MaxwellBackend {
     this.paramF[7] = this.view.gain;
     this.paramU[8] = this.view.mode === 'energy' ? 1 : 0;
     this.paramU[9] = this.view.showMaterials ? 1 : 0;
+    // Heatmap keeps a long average. The trace view decays faster so the wave leaves a short trail.
+    this.paramF[10] = this.view.mode === 'energy' ? 0.992 : 0.95;
     this.device.queue.writeBuffer(this.paramBuf, 0, this.paramData);
   }
 }

@@ -1,47 +1,31 @@
-import { presetPhased, presetSolidWall, slitRects, type Scene, type SlitRect } from './scene';
+import type { Scene } from './scene';
 
-/** What `?demo=1` drives. The UI implements this; the script does not touch the GPU itself. */
+/** What `?demo=1` drives. The floor plan is already on screen when this starts. */
 export interface DemoHost {
   readonly grid: { width: number; height: number };
   demoCancelled: boolean;
   loadScene(scene: Scene): void;
-  /** Grow the air slits from nothing to their full opening. `u` is 0..1. */
-  revealSlits(slits: SlitRect[], u: number): void;
+  drawWall(u: number): void;
   setSteer(deg: number): void;
+  setView(mode: 'ez' | 'energy'): void;
 }
 
 /**
- * Ten-second silent sequence for the launch clip:
- * a solid wall, slits drawn open so the wave diffracts, then the phased array steers −60° → +60°.
- * Any pointer press cancels it.
+ * Ten seconds, no intro. Frame 0 is the apartment with the router already
+ * transmitting (trace). At 3 s the view becomes the running |E|² heatmap
+ * so the dead rooms show up. Any pointer press cancels it.
  */
 export function startDemo(host: DemoHost) {
-  const { width, height } = host.grid;
-  const slits = slitRects(width, height);
-  host.loadScene(presetSolidWall(width, height));
   const t0 = performance.now();
-  let array = false;
-  let opened = false;
-
+  let heated = false;
   const frame = () => {
     if (host.demoCancelled) return;
     const t = (performance.now() - t0) / 1000;
-    if (t >= 1.15 && t < 3.5) {
-      host.revealSlits(slits, Math.min(1, (t - 1.15) / 2.2));
-    } else if (t >= 3.5 && !opened) {
-      opened = true;
-      host.revealSlits(slits, 1);
+    if (!heated && t >= 3) {
+      heated = true;
+      host.setView('energy');
     }
-    if (t >= 4.7 && !array) {
-      array = true;
-      const scene = presetPhased(width, height, -60);
-      host.loadScene(scene);
-    }
-    if (array && t >= 5.3 && t <= 10.4) {
-      const u = Math.min(1, (t - 5.3) / 4.8);
-      host.setSteer(-60 + u * 120);
-    }
-    if (t < 11.2) requestAnimationFrame(frame);
+    if (t < 10) requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 }
