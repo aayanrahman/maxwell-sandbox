@@ -1,0 +1,261 @@
+# Architecture
+
+This is the contract for the Maxwell sandbox. The interactive page, the CPU reference, and the WebGPU backend already follow it. A WebGL2 backend should implement the same `MaxwellBackend` interface and nothing in `src/ui.ts` should need to change except the factory noted below.
+
+Owner override after the TRD: WebGL2 and touch are in v1. This tree ships the WebGPU backend, pointer input, and the interface. The WebGL2 implementation itself is a separate change that plugs in at `createMaxwellBackend`.
+
+## Units
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `c` | 1 | speed of light, in cells per unit time |
+| `dx = dy` | 1 | cell size |
+| `μ` | 1 | non-magnetic |
+| `ε0` | 1 | vacuum permittivity |
+| `S` | **0.5** | Courant number `c dt / dx` |
+| `dt` | 0.5 | `S * dx / c` |
+
+The 2D stability limit is `S ≤ 1/sqrt(2) ≈ 0.707`. Do not raise `S` past 0.5 without a comment in both `src/sim/constants.ts` and the CPU reference. Vacuum wavelength in cells is the frequency slider (`cellsPerLambda`). Angular frequency is `ω = 2π / cellsPerLambda`.
+
+Coordinates are **Ez sample indices**. Cell `(i, j)` sits at `(i, j)`. Pointer events map with
+
+```ts
+x = (clientX - rect.left) / rect.width * width - 0.5
+y = (clientY - rect.top) / rect.height * height - 0.5
+```
+
+so a click in the middle of a cell lands on that cell's integer coordinate. Row 0 is the top of the screen. All input is Pointer Events (`pointerdown` / `move` / `up`), including touch. `touch-action: none` is set on the canvas.
+
+## Fields (TMz Yee grid)
+
+Leapfrog, one step:
+
+1. **H update** from `Ez^n`, including CPML auxiliaries. `Hx` lives at `(i, j+½)` and is stored at index `(i, j)`. `Hy` lives at `(i+½, j)` and is stored at `(i, j)`.
+2. **E update** from `H^{n+½}` with per-cell `Ca`, `Cb`, then **inject sources**, then force the outer frame of `Ez` to 0 (PEC wall behind the PML).
+3. Advance time by `dt`. Sources are evaluated at the new time (the time of the `Ez` just written).
+
+```
+Hx ← Hx − (dt/μ) ( ∂Ez/∂y / κy + ψHx )
+Hy ← Hy + (dt/μ) ( ∂Ez/∂x / κx + ψHy )
+Ez ← Ca Ez + Cb [ (∂Hy/∂x)/κx + ψEzx − ((∂Hx/∂y)/κy + ψEzy) ]
+```
+
+Differences are over one cell (`dx = 1`), so `∂Ez/∂x` at `Hy(i)` is `Ez[i+1] − Ez[i]`. `Ca = 1`, `Cb = dt / εr` in lossless media. PEC (`kind == 1`) forces `Ca = Cb = 0` and skips injection, so `Ez` stays 0. The outer frame is cleared after injection.
+
+Indexing is row-major: `index = y * width + x`.
+
+## Material word (u32, one per cell)
+
+| Bits | Contents |
+| --- | --- |
+| 0–7 | kind: `0` air, `1` PEC, `2` dielectric |
+| 8–23 | `round(εr * 1000)`, dielectric only. Slider range is 1–10. |
+
+`packMaterial` / `unpackMaterial` / `caCb` in `src/sim/constants.ts` are the only writers of this layout. Air and anything that is not dielectric behave as `εr = 1`.
+
+## Buffers
+
+All field buffers are length `width * height`, row-major, tightly packed.
+
+| Name | Format | Notes |
+| --- | --- | --- |
+| `ez`, `hx`, `hy` | f32 | Yee components above |
+| `psiH` | vec2 f32 | `.x` is `ψ` on `∂Ez/∂x` (Hy update). `.y` is `ψ` on `∂Ez/∂y` (Hx update). |
+| `psiE` | vec2 f32 | `.x` is `ψ` on `∂Hy/∂x`. `.y` is `ψ` on `∂Hx/∂y`. |
+| `material` | u32 | word above |
+| `sources` | 48-byte records, max 32 | see below |
+| `params` | 48 bytes | see below |
+| `pml` | f32 table | see below |
+
+`params` (host writes it with a `DataView` / interleaved `Uint32Array` + `Float32Array`, little-endian, 4-byte packing):
+
+| Offset (u32 index) | Type | Field |
+| --- | --- | --- |
+| 0 | u32 | width |
+| 1 | u32 | height |
+| 2 | u32 | `pmlYOffset` (= width). Y coefficients start here, in groups of 6 floats. |
+| 3 | u32 | nSources |
+| 4 | f32 | dt |
+| 5 | f32 | db = dt/μ |
+| 6 | f32 | time (inject timestamp for this E update) |
+| 7 | f32 | display gain |
+| 8 | u32 | view mode: 0 = signed Ez, 1 = energy `Ez²` |
+| 9 | u32 | show materials (1 / 0) |
+
+Source record, 48 bytes, little-endian:
+
+| Offset | Type | Field |
+| --- | --- | --- |
+| 0 | u32 | kind: 0 sine point, 1 gaussian point, 2 sine line |
+| 4 | f32 | amplitude |
+| 8 | f32 | omega (0 + kind 1 = baseband gaussian) |
+| 12 | f32 | phase (radians) |
+| 16, 20 | f32 | x, y |
+| 24, 28 | f32 | x2, y2 (line end; ignored otherwise) |
+| 32 | f32 | t0 (gaussian peak time) |
+| 36 | f32 | tau |
+
+Point and gaussian sources hit exactly one cell: `i = round(x)`, `j = round(y)`, with round implemented as `floor(v + 0.5)` (coordinates are non-negative). A line hits every cell whose integer coordinate is within `LINE_HIT` (0.71) of the segment. Sources do not write PEC or the outer frame.
+
+Workgroup size is **16×16**. Dispatch `ceil(width/16)` by `ceil(height/16)`. Grids used by the app are multiples of 16.
+
+There is no ping-pong. H and E are different buffers, and each dispatch writes only the cell it owns. A WebGL2 backend **does** need ping-pong, because a fragment shader cannot read and write the same texture. See below.
+
+## CPML
+
+Convolutional PML (Roden & Gedney), polynomial order `m = 3`, `κ_max = 8`, `α_max = 0.02`, target normal-incidence amplitude reflection `R0 = 1e-6`.
+
+```
+σ_max = −ln(R0) * (m + 1) / (2 * thickness)
+σ = σ_max (dist/thickness)^m
+κ = 1 + (κ_max − 1) (dist/thickness)^m
+α = α_max (1 − dist/thickness)^m
+b = exp(−(σ/κ + α) dt)
+a = σ (b − 1) / (κ (σ + κ α))     // ≤ 0
+```
+
+`dist` is the distance in cells from the inner face of the PML toward the outer wall (`pmlDistance` in `src/sim/pml.ts`). Node coefficients are sampled at integer coordinates (Ez). Face coefficients are sampled at `i + 0.5` (the H faces).
+
+Table layout, 6 floats per index, X axis first (`width` entries) then Y (`height` entries):
+
+```
+[a_node, b_node, invK_node, a_face, b_face, invK_face]
+```
+
+Update the auxiliary with the raw difference `dF` (already `dx = 1`):
+
+```
+ψ ← b ψ + a dF
+dF_corrected = dF * invK + ψ
+```
+
+Outside the PML this is `a = 0`, `b = 1`, `invK = 1`, so `ψ` stays 0. The CPU reference (`src/sim/cpu.ts`) and the WGSL (`src/sim/shaders.ts`) must stay in lockstep. `test/physics.test.ts` checks the interior stencil, pulse speed, dielectric slowdown, and CPML reflection.
+
+Default thickness is 24 cells on a 512 or 1024 grid (`pmlFor`).
+
+## Backend interface
+
+`src/sim/types.ts` defines `MaxwellBackend`. The UI only calls this:
+
+```ts
+interface MaxwellBackend {
+  readonly kind: 'webgpu' | 'webgl2';
+  readonly width: number;
+  readonly height: number;
+  readonly dx: number;
+  readonly dt: number;
+  readonly courant: number;
+  time: number;
+  setMaterials(words: Uint32Array): void;
+  stampDisk(cx, cy, radius, word): void;
+  stampRect(x, y, w, h, word): void;
+  setSources(sources: readonly SourceSpec[]): void;
+  step(n: number): void;      // n leapfrog steps; default 4 per frame
+  resetFields(): void;
+  render(view: RenderView): void;
+  readEz(): Promise<Float32Array>;
+  dispose(): void;
+}
+```
+
+`RenderView` is `{ mode: 'ez' | 'energy', gain, showMaterials }`.
+
+`createMaxwellBackend(canvas, grid)` in `src/sim/create.ts` is the integration point. Today it returns `WebGPUBackend` or throws `WebGPUUnavailableError`. A WebGL2 backend should be constructed there:
+
+```ts
+try {
+  return await WebGPUBackend.create(canvas, grid);
+} catch (err) {
+  if (err instanceof WebGPUUnavailableError) return createWebGL2Backend(canvas, grid);
+  throw err;
+}
+```
+
+### WebGL2 mapping
+
+- One `R32F` or `RGBA16F` texture per field, **two copies** (read and write) because the fragment shader samples one and renders to the other. Swap after each H pass and each E pass.
+- `psiH` and `psiE` are the same: ping-pong float textures, two channels.
+- Material can be an `R32UI` texture if the implementation supports integer sampling, or an `RGBA8` texture with kind in R and `εr * 10` in G. Unpack to the same `Ca`, `Cb` as `caCb`.
+- Sources: a uniform array of the 48-byte record, or a small data texture. Keep the same waveforms (`src/sim/cpu.ts` `waveform`).
+- Render: a fullscreen triangle sampling the Ez texture (and the material texture) with the same colormap as `renderShader` in `src/sim/shaders.ts`. Blue is negative Ez, red is positive, magnitude adds a glow. PEC is silver with an edge highlight. Dielectric is tinted cyan in proportion to `(εr − 1) / 9`. Energy view maps `Ez²`.
+- Half resolution: call `preferHalfRes()` from `src/scene.ts` (coarse pointer, or the short side of the window under 700px). Use 512² there. `chooseGridSize` already returns 512 in that case for the WebGPU path; reuse it so both backends share a grid.
+- `readEz` can `readPixels` into a float buffer. The self-test compares it to `CpuSim`.
+
+Do not silently change the stencil. If a GLSL limit forces a simplification (for example no CPML auxiliaries), fall back to the same first-order Mur boundary on all four sides and say so in the README. The CPU reference is the numerical spec.
+
+## Scene format
+
+`Scene` in `src/scene.ts`:
+
+```json
+{
+  "version": 1,
+  "grid": { "width": 1024, "height": 1024 },
+  "shapes": [
+    { "kind": "rect", "material": "pec", "x": 0, "y": 0, "w": 10, "h": 20 },
+    { "kind": "disk", "material": "dielectric", "epsR": 4, "x": 0, "y": 0, "r": 8 },
+    { "kind": "polyline", "material": "pec", "radius": 3, "points": [[0, 0], [1, 2]], "x": 0, "y": 0 }
+  ],
+  "sources": [
+    { "kind": "sine", "x": 10, "y": 20, "amplitude": 0.5, "phase": 0, "array": true },
+    { "kind": "gaussian", "x": 10, "y": 20, "t0": 40, "tau": 12 },
+    { "kind": "line", "x": 10, "y": 0, "x2": 10, "y2": 100, "amplitude": 0.05 }
+  ],
+  "params": {
+    "cellsPerLambda": 32,
+    "epsR": 4,
+    "stepsPerFrame": 4,
+    "view": "ez",
+    "steerDeg": 0,
+    "preset": "double-slit",
+    "simTime": 0,
+    "gain": 1.35
+  }
+}
+```
+
+Shapes rasterize in order; later shapes overwrite. `rasterize` produces the material buffer. Painting appends a `polyline` and also `stampDisk`s so the GPU updates without a full re-upload.
+
+URL: JSON → `CompressionStream('deflate')` (zlib wrapper) → base64url, stored as `#s=<payload>`. `encodeScene` / `decodeScene` in `src/codec.ts`. On load, `normalizeTiming` restarts the clock at 0 and keeps a gaussian that was still in the future. Copy link and the address bar are built from `location.href` (`shareHref` in `src/ui.ts`): same origin, path, and query the page was opened with, hash replaced. Nothing in the app hardcodes `/` or `/maxwell-sandbox/`.
+
+Deploy base: `BASE_PATH` in `vite.config.ts`, default `/` (Vercel and `npm run build`). The Pages workflow sets `BASE_PATH=/maxwell-sandbox/` so asset URLs in `index.html` are prefixed. Output is always `dist/`.
+
+Phased-array elements have `array: true`. Their phase is **not** stored as the source of truth; `sourcesFromScene` sets `phase = -k (y − y0) sin θ` with `k = 2π / cellsPerLambda` and `θ = steerDeg`. Positive θ steers toward +y, which is downward on screen. The slider range is ±60°.
+
+Presets (`presetById`): `double-slit`, `phased-array`, `microstrip`, `reflector`, `patch`. They are functions of the grid size, in cell coordinates, and they stay out of the outer PML.
+
+## Query string
+
+| Param | Effect |
+| --- | --- |
+| `?demo=1` | Scripted clip: solid wall, slits open, then the array steers −60° → +60°. Cancelled by any pointer press. |
+| `?preset=` | One of the preset ids, if there is no `#s=` hash. |
+| `?grid=` | Override the grid (rounded to a multiple of 16, minimum 128). |
+| `?view=energy` | Open in the \|E\| view. |
+| `?steer=` | Initial steer angle. |
+| `?steps=` | Leapfrog steps per frame (1–16). |
+| `?selftest=1` | CPU speed / reflection / dielectric numbers, plus a 30-step GPU-vs-CPU compare. Result text is in `#selftest` and `document.body.dataset.selftest`. |
+
+## Render
+
+`renderShader` draws one oversized triangle. It reads `ez` and `material` as read-only storage buffers (WebGPU) and writes the colormap above. Gain is inside `1 - exp(-|Ez| * gain)` so a bright source and a weak fringe both survive. A 5-tap of `|Ez|` adds the glow. The WebGL2 path should sample textures instead of storage buffers; the colors should match.
+
+## Files
+
+| Path | Role |
+| --- | --- |
+| `src/sim/constants.ts` | Units, material packing, array phase |
+| `src/sim/pml.ts` | CPML coefficients and the table |
+| `src/sim/cpu.ts` | Reference leapfrog and the speed / reflection checks |
+| `src/sim/shaders.ts` | WGSL |
+| `src/sim/webgpu.ts` | WebGPU backend |
+| `src/sim/create.ts` | Factory. WebGL2 plugs in here. |
+| `src/sim/types.ts` | `MaxwellBackend`, `SourceSpec`, `RenderView` |
+| `src/sim/paint.ts` | Disk / rect / polyline raster, shared by presets and brushes |
+| `src/scene.ts` | Scene type, presets, grid choice |
+| `src/codec.ts` | Hash codec |
+| `src/ui.ts` | Toolbar, pointer input, frame loop |
+| `src/demo.ts` | `?demo=1` |
+| `test/physics.test.ts` | Stencil, speed, reflection, codec |
+
+`src/sim/cpu.ts` accepts `{ periodicY: true }` for the planar tests only. The GPU and the interactive solver are **not** periodic: both axes are CPML, and the outer Ez frame is a PEC wall.

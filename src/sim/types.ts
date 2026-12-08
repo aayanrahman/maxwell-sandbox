@@ -1,0 +1,76 @@
+/**
+ * Backend contract shared by the WebGPU solver and a future WebGL2 solver.
+ * The UI talks only to MaxwellBackend. See docs/ARCHITECTURE.md.
+ */
+
+export interface GridConfig {
+  width: number;
+  height: number;
+  /** CPML thickness in cells. The outer cell is a PEC back-wall. */
+  pml: number;
+}
+
+export interface RenderView {
+  /** 'ez' is the signed field. 'energy' is |Ez| (a stand-in for energy density). */
+  mode: 'ez' | 'energy';
+  /** Multiplier inside the tone map 1 − exp(−|E| · gain). */
+  gain: number;
+  showMaterials: boolean;
+}
+
+/**
+ * A source injected on Ez after the E update.
+ *
+ * kind 0: continuous sine point at round(x), round(y)
+ * kind 1: gaussian pulse point. Envelope peaks at t0. omega 0 → baseband gaussian.
+ * kind 2: continuous sine line from (x, y) to (x2, y2)
+ */
+export interface SourceSpec {
+  id: number;
+  kind: 0 | 1 | 2;
+  x: number;
+  y: number;
+  x2: number;
+  y2: number;
+  amplitude: number;
+  omega: number;
+  phase: number;
+  t0: number;
+  tau: number;
+}
+
+export interface MaxwellBackend {
+  readonly kind: 'webgpu' | 'webgl2';
+  readonly width: number;
+  readonly height: number;
+  readonly dx: number;
+  readonly dt: number;
+  readonly courant: number;
+  /** Simulation time in cell-lengths. The field at this time is Ez after the last step. */
+  time: number;
+
+  /** Replace the material buffer. `words.length` must be width*height, row-major. */
+  setMaterials(words: Uint32Array): void;
+  /** Paint a disk in cell space and upload the dirty rows. */
+  stampDisk(cx: number, cy: number, radius: number, word: number): void;
+  /** Paint an axis-aligned rectangle [x, x+w) × [y, y+h). */
+  stampRect(x: number, y: number, w: number, h: number, word: number): void;
+  setSources(sources: readonly SourceSpec[]): void;
+  /** Leapfrog `n` times: update H (and CPML), update E (and CPML), inject sources. */
+  step(n: number): void;
+  resetFields(): void;
+  /** Match the drawing buffer to the canvas CSS size. */
+  resize(): void;
+  render(view: RenderView): void;
+  /** Copy Ez back to the CPU. Required so tests can compare backends. */
+  readEz(): Promise<Float32Array>;
+  dispose(): void;
+}
+
+export class WebGPUUnavailableError extends Error {
+  readonly code = 'WEBGPU_UNAVAILABLE' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'WebGPUUnavailableError';
+  }
+}

@@ -1,3 +1,110 @@
-# New repo
+# Maxwell sandbox
 
-This repo was created by a Cursor cloud agent.
+A real-time 2D electromagnetic wave toy. Paint metal and glass, drop a source, and watch the field diffract, reflect, and steer. The solver is a TMz FDTD leapfrog on a Yee grid, running in a WebGPU compute shader.
+
+It opens straight into a running double-slit scene. No settings wall.
+
+The stills below were taken in Chrome on SwiftShader (a software GPU) at 512², so the wave has only had a few seconds to travel. On a laptop GPU the same scenes fill the grid much faster.
+
+| Double slit | Phased array, steer 40° |
+| --- | --- |
+| ![Double slit](docs/media/double-slit.png) | ![Phased array](docs/media/phased-array.png) |
+| Microstrip bend | Parabolic reflector |
+| ![Microstrip](docs/media/microstrip.png) | ![Reflector](docs/media/reflector.png) |
+
+## Controls
+
+Everything is pointer-driven, so a finger works the same way a mouse does.
+
+| Control | What it does |
+| --- | --- |
+| **Air / Metal / Glass** | Brush. Drag on the field to paint. Glass uses the εr slider (1–10). Air is the eraser. |
+| **Point / Pulse / Line** | Sources. Click to place, drag to move. Point is a continuous sine, Pulse is a gaussian burst, Line is a sine current sheet (drag out its length). |
+| **εr** | Relative permittivity of the glass you are about to paint. |
+| **cells / λ** | Frequency, in grid cells per vacuum wavelength. Default is around 30, which is a sane sampling of the wave. |
+| **steer** | Phased-array preset only. Sweeps the beam across ±60°. Phase of element *i* is −k (y − y0) sin θ. |
+| **Ez / \|E\|** | Signed field (blue negative, red positive) or an energy view of Ez². |
+| **Pause, Clear** | Clear zeros the fields and replays pulses. Geometry stays. Pick the preset again to restore the original shapes. |
+| **Copy link** | The scene (shapes, sources, sliders) is deflated and written into the URL hash. |
+
+The readout in the corner is frames per second and the grid size. Laptops get 1024×1024. A phone-sized window with a coarse pointer gets 512×512 so the step stays interactive.
+
+## Presets
+
+1. **Double slit.** A metal screen with two openings, a line source on the left, and a glass slab (εr = 4) on the right. The fringes are visible in the air gap; inside the glass the wavelength shortens.
+2. **Phased array.** Nine point sources in front of a metal reflector placed a quarter wavelength behind them. The steer slider sets the per-element phase and the beam sweeps.
+3. **Microstrip bend.** This is a **2D stand-in**, not a 3D microstrip. A dielectric strip (εr = 6) runs horizontally and turns 90°. The guided wave throws energy off the corner. A real microstrip has a ground plane, a substrate thickness, and a trace width that set Z0; none of that is in this model.
+4. **Parabolic reflector.** A metal parabola with the source at the focus. The reflected field leaves as a beam.
+5. **Patch.** A metal rectangle on a dielectric block, fed at one edge. It is a 2D scattering picture of a patch, not a cavity model with a radiation conductance.
+
+`?demo=1` plays a short script for a screen recording: a solid wall, the slits being drawn open, then the array steering from −60° to +60°. Any tap cancels it.
+
+## How the solver works
+
+The grid is a Yee lattice for the TMz set: one electric sample Ez at each cell, and two magnetic samples Hx and Hy on the cell edges. Time is staggered too. Each step first advances H from the spatial curl of E, then advances E from the curl of the new H. That is the leapfrog. In vacuum the update is just “add dt times the curl”; in glass, Ez is scaled by 1/εr, so the wave slows down by √εr and the wavelength shrinks. Inside metal, Ez is forced to zero, which is a perfect electric conductor.
+
+The time step is fixed by the Courant condition. With cell size dx and speed of light c, a 2D grid goes unstable if c·dt/dx is larger than 1/√2. This sandbox uses S = 0.5, which is comfortably under that limit (dt = 0.5 in units where c = 1 and dx = 1). The edges of the domain are a convolutional PML: a few dozen cells where the conductivity is graded so an outgoing wave decays instead of bouncing off the wall. The outer cell is still a metal backstop, but the wave should be gone before it gets there. The check is a planar pulse aimed at the boundary; the echo that returns is under 1% of the incident amplitude (see the tests).
+
+## Limits of this model
+
+- It is **2D and TMz only**. There is no Hz, no Ex/Ey, and no 3D radiation pattern. A point source here is an infinite line current into the screen.
+- Materials are lossless and non-magnetic. εr is a constant between 1 and 10. There is no dispersion, no copper loss, and no μr.
+- It is a picture of the physics, not a tool for S-parameters or impedance. Do not extract a trace width from it.
+- The microstrip and patch presets are 2D analogues. They are there so the bend radiation and the shadow of a metal patch are obvious, not so the numbers match a fab stackup.
+- WebGL2 is part of the intended v1 surface (phones, and in-app browsers that have WebGL2 but not WebGPU) but it is not implemented in this tree yet. The backend interface is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) so that backend can drop in without touching the UI. Until then, a browser without WebGPU gets a notice instead of a blank page.
+
+## Run
+
+```bash
+npm install
+npm test
+npm run dev
+```
+
+`npm run build` writes `dist/` with Vite `base` `/`. That is the Vercel build, and it is what `npm run preview` serves at `http://127.0.0.1:4173/`.
+
+GitHub Pages is the same build with a different asset prefix:
+
+```bash
+BASE_PATH=/maxwell-sandbox/ npm run build
+npm run preview
+# http://127.0.0.1:4173/maxwell-sandbox/
+```
+
+`BASE_PATH` defaults to `/`. A missing trailing slash is added. Copy link builds the URL from `location.href` (origin, path, and query of the page you are on) and only replaces the hash, so a link copied on Vercel stays on Vercel and a link copied on Pages stays under `/maxwell-sandbox/`.
+
+## Deploy
+
+Two hosts, one repo: [github.com/aayanrahman/maxwell-sandbox](https://github.com/aayanrahman/maxwell-sandbox).
+
+**Vercel** (site root `/`). Connect the GitHub repo. The project is a static Vite app: build command `npm run build`, output `dist`, no `BASE_PATH`. Pushes to `main` deploy on their own.
+
+**GitHub Pages** ([aayanrahman.github.io/maxwell-sandbox/](https://aayanrahman.github.io/maxwell-sandbox/)). `.github/workflows/pages.yml` tests, builds with `BASE_PATH=/maxwell-sandbox/`, and deploys `dist/`. In the repo settings, set Pages to **GitHub Actions**.
+
+## Development notes
+
+- `?selftest=1` runs the pulse-speed check, the CPML reflection check, and a 30-step comparison of the GPU against `src/sim/cpu.ts`. The page prints the numbers in `#selftest`.
+- `?grid=256` forces a smaller grid. `?steps=8` runs more leapfrog steps per frame.
+- The technical requirements doc is checked in verbatim at [docs/TRD.md](docs/TRD.md). Where later direction disagrees with it (WebGL2 and touch are in scope; εr is 1–10), the code and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) follow the later direction.
+
+## What was checked
+
+`npm test` (CPU reference, no GPU):
+
+- Courant number is 0.5, under `1/√2`.
+- One leapfrog step of a single Ez sample matches the Yee stencil. PEC holds Ez at 0.
+- A planar baseband pulse moves at `0.999 c` (0.07% off).
+- Inside εr = 4 the same pulse moves at `0.498 c` against `c/2 = 0.5` (0.47% off).
+- A pulse hitting the CPML at normal incidence comes back at `8.9×10⁻⁷` of the incident amplitude. The probe and the time window are in `measureReflection` in `src/sim/cpu.ts`.
+
+Chrome 157 with WebGPU via SwiftShader (`google swiftshader`, a software Vulkan driver, not a discrete GPU):
+
+- `?selftest=1` ran 30 leapfrog steps on a 96×48 grid with a PEC block, a dielectric block, and a sine source. GPU Ez matched the CPU reference to a relative error of `4.7×10⁻⁴`.
+- At 1024² with the default 4 steps per frame the page reported about **4 fps**. At 512² the double-slit scene reported about **11 fps**. The 55 fps target on an M-series or RTX laptop was not measured here.
+- The four stills above are from that same Chrome. The double slit is just starting to diffract, the array is steered to 40°, the microstrip trace is guiding, and the parabola is lighting up from the focus. None of them were given long enough for a full steady state, because SwiftShader only advances the wave a few dozen cells per second at these sizes.
+- A 10-second screen recording was not captured. `?demo=1` plays that sequence (solid wall, slits drawn open, then the array steering from −60° to +60°) for whoever records it.
+- The WebGPU-missing notice is implemented in `showWebGPUNotice`. This Chrome had WebGPU, so that screen was not exercised.
+
+## License
+
+MIT. Copyright 2026 Aayan Rahman.

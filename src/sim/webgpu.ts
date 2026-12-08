@@ -1,0 +1,420 @@
+import { COURANT, DT, DX, MAX_SOURCES, MU } from './constants';
+import { paintDisk, paintRect } from './paint';
+import { buildPmlTables } from './pml';
+import { renderShader, shaderSource } from './shaders';
+import { WebGPUUnavailableError, type GridConfig, type MaxwellBackend, type RenderView, type SourceSpec } from './types';
+
+const PARAM_BYTES = 48;
+const SOURCE_STRIDE = 48;
+
+/**
+ * WebGPU TMz backend. One device, persistent field buffers, 16×16 workgroups.
+ * H and E are separate dispatches so the whole grid sees a consistent leapfrog step.
+ */
+export class WebGPUBackend implements MaxwellBackend {
+  readonly kind = 'webgpu' as const;
+  readonly width: number;
+  readonly height: number;
+  readonly dx = DX;
+  readonly dt = DT;
+  readonly courant = COURANT;
+  time = 0;
+
+  private readonly device: GPUDevice;
+  private readonly context: GPUCanvasContext;
+  private readonly format: GPUTextureFormat;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly material: Uint32Array;
+  private nSources = 0;
+  private view: RenderView = { mode: 'ez', gain: 1.35, showMaterials: true };
+  private configured = false;
+  private disposed = false;
+
+  private readonly paramBuf: GPUBuffer;
+  private readonly paramData = new ArrayBuffer(PARAM_BYTES);
+  private readonly paramU: Uint32Array;
+  private readonly paramF: Float32Array;
+  private readonly pmlBuf: GPUBuffer;
+  private readonly ezBuf: GPUBuffer;
+  private readonly hxBuf: GPUBuffer;
+  private readonly hyBuf: GPUBuffer;
+  private readonly psiHBuf: GPUBuffer;
+  private readonly psiEBuf: GPUBuffer;
+  private readonly matBuf: GPUBuffer;
+  private readonly srcBuf: GPUBuffer;
+
+  private readonly hPipeline: GPUComputePipeline;
+  private readonly ePipeline: GPUComputePipeline;
+  private readonly renderPipeline: GPURenderPipeline;
+  private readonly bg0: GPUBindGroup;
+  private readonly bgH: GPUBindGroup;
+  private readonly bgEmpty: GPUBindGroup;
+  private readonly bgE: GPUBindGroup;
+  private readonly bgRender: GPUBindGroup;
+  private readonly wgx: number;
+  private readonly wgy: number;
+
+  private constructor(
+    device: GPUDevice,
+    context: GPUCanvasContext,
+    format: GPUTextureFormat,
+    canvas: HTMLCanvasElement,
+    grid: GridConfig,
+    pipelines: {
+      h: GPUComputePipeline;
+      e: GPUComputePipeline;
+      render: GPURenderPipeline;
+      bg0: GPUBindGroup;
+      bgH: GPUBindGroup;
+      bgEmpty: GPUBindGroup;
+      bgE: GPUBindGroup;
+      bgRender: GPUBindGroup;
+    },
+    buffers: {
+      param: GPUBuffer;
+      pml: GPUBuffer;
+      ez: GPUBuffer;
+      hx: GPUBuffer;
+      hy: GPUBuffer;
+      psiH: GPUBuffer;
+      psiE: GPUBuffer;
+      mat: GPUBuffer;
+      src: GPUBuffer;
+    },
+  ) {
+    this.device = device;
+    this.context = context;
+    this.format = format;
+    this.canvas = canvas;
+    this.width = grid.width;
+    this.height = grid.height;
+    this.material = new Uint32Array(grid.width * grid.height);
+    this.paramBuf = buffers.param;
+    this.pmlBuf = buffers.pml;
+    this.ezBuf = buffers.ez;
+    this.hxBuf = buffers.hx;
+    this.hyBuf = buffers.hy;
+    this.psiHBuf = buffers.psiH;
+    this.psiEBuf = buffers.psiE;
+    this.matBuf = buffers.mat;
+    this.srcBuf = buffers.src;
+    this.hPipeline = pipelines.h;
+    this.ePipeline = pipelines.e;
+    this.renderPipeline = pipelines.render;
+    this.bg0 = pipelines.bg0;
+    this.bgH = pipelines.bgH;
+    this.bgEmpty = pipelines.bgEmpty;
+    this.bgE = pipelines.bgE;
+    this.bgRender = pipelines.bgRender;
+    this.paramU = new Uint32Array(this.paramData);
+    this.paramF = new Float32Array(this.paramData);
+    this.wgx = Math.ceil(grid.width / 16);
+    this.wgy = Math.ceil(grid.height / 16);
+    this.resize();
+  }
+
+  static async create(canvas: HTMLCanvasElement, grid: GridConfig): Promise<WebGPUBackend> {
+    if (!navigator.gpu) throw new WebGPUUnavailableError('This browser has no WebGPU API.');
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) throw new WebGPUUnavailableError('No WebGPU adapter is available.');
+    const device = await adapter.requestDevice();
+    const context = canvas.getContext('webgpu');
+    if (!context) throw new WebGPUUnavailableError('The canvas refused a WebGPU context.');
+    const format = navigator.gpu.getPreferredCanvasFormat();
+
+    const module = device.createShaderModule({ label: 'fdtd', code: shaderSource });
+    const drawModule = device.createShaderModule({ label: 'draw', code: renderShader });
+    const compiled = await Promise.all([module.getCompilationInfo(), drawModule.getCompilationInfo()]);
+    const messages = compiled.flatMap((info, i) =>
+      info.messages
+        .filter((m) => m.type === 'error')
+        .map((m) => `${i === 0 ? 'fdtd' : 'draw'}:${m.lineNum}:${m.linePos} ${m.message}`),
+    );
+    if (messages.length) throw new Error(messages.join('\n'));
+
+    const n = grid.width * grid.height;
+    const field = (label: string, bytes: number, extra: GPUBufferUsageFlags = 0) =>
+      device.createBuffer({
+        label,
+        size: bytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | extra,
+      });
+
+    const paramBuf = field('params', PARAM_BYTES);
+    const pml = buildPmlTables(grid.width, grid.height, grid.pml, grid.pml);
+    const pmlBuf = field('pml', pml.data.byteLength);
+    device.queue.writeBuffer(pmlBuf, 0, pml.data as unknown as BufferSource);
+    const ezBuf = field('ez', n * 4);
+    const hxBuf = field('hx', n * 4);
+    const hyBuf = field('hy', n * 4);
+    const psiHBuf = field('psiH', n * 8);
+    const psiEBuf = field('psiE', n * 8);
+    const matBuf = field('material', n * 4);
+    const srcBuf = field('sources', MAX_SOURCES * SOURCE_STRIDE);
+
+    const ro = (binding: number, visibility: GPUShaderStageFlags) => ({
+      binding,
+      visibility,
+      buffer: { type: 'read-only-storage' as const },
+    });
+    const rw = (binding: number) => ({
+      binding,
+      visibility: GPUShaderStage.COMPUTE,
+      buffer: { type: 'storage' as const },
+    });
+
+    const group0 = device.createBindGroupLayout({
+      label: 'params',
+      entries: [ro(0, GPUShaderStage.COMPUTE), ro(1, GPUShaderStage.COMPUTE)],
+    });
+    const groupH = device.createBindGroupLayout({
+      label: 'h-fields',
+      entries: [ro(0, GPUShaderStage.COMPUTE), rw(1), rw(2), rw(3)],
+    });
+    const groupEmpty = device.createBindGroupLayout({ label: 'gap', entries: [] });
+    const groupE = device.createBindGroupLayout({
+      label: 'e-fields',
+      entries: [rw(0), ro(1, GPUShaderStage.COMPUTE), ro(2, GPUShaderStage.COMPUTE), rw(3), ro(4, GPUShaderStage.COMPUTE), ro(5, GPUShaderStage.COMPUTE)],
+    });
+    const groupDraw = device.createBindGroupLayout({
+      label: 'draw',
+      entries: [
+        ro(0, GPUShaderStage.FRAGMENT),
+        ro(1, GPUShaderStage.FRAGMENT),
+        ro(2, GPUShaderStage.FRAGMENT),
+      ],
+    });
+
+    const bg0 = device.createBindGroup({
+      layout: group0,
+      entries: [
+        { binding: 0, resource: { buffer: paramBuf } },
+        { binding: 1, resource: { buffer: pmlBuf } },
+      ],
+    });
+    const bgH = device.createBindGroup({
+      layout: groupH,
+      entries: [
+        { binding: 0, resource: { buffer: ezBuf } },
+        { binding: 1, resource: { buffer: hxBuf } },
+        { binding: 2, resource: { buffer: hyBuf } },
+        { binding: 3, resource: { buffer: psiHBuf } },
+      ],
+    });
+    const bgEmpty = device.createBindGroup({ layout: groupEmpty, entries: [] });
+    const bgE = device.createBindGroup({
+      layout: groupE,
+      entries: [
+        { binding: 0, resource: { buffer: ezBuf } },
+        { binding: 1, resource: { buffer: hxBuf } },
+        { binding: 2, resource: { buffer: hyBuf } },
+        { binding: 3, resource: { buffer: psiEBuf } },
+        { binding: 4, resource: { buffer: matBuf } },
+        { binding: 5, resource: { buffer: srcBuf } },
+      ],
+    });
+    const bgRender = device.createBindGroup({
+      layout: groupDraw,
+      entries: [
+        { binding: 0, resource: { buffer: paramBuf } },
+        { binding: 1, resource: { buffer: ezBuf } },
+        { binding: 2, resource: { buffer: matBuf } },
+      ],
+    });
+
+    const hPipeline = await device.createComputePipelineAsync({
+      label: 'update-h',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupH] }),
+      compute: { module, entryPoint: 'update_h' },
+    });
+    const ePipeline = await device.createComputePipelineAsync({
+      label: 'update-e',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupEmpty, groupE] }),
+      compute: { module, entryPoint: 'update_e' },
+    });
+    const renderPipeline = await device.createRenderPipelineAsync({
+      label: 'draw',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [groupDraw] }),
+      vertex: { module: drawModule, entryPoint: 'vs' },
+      fragment: { module: drawModule, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    return new WebGPUBackend(
+      device,
+      context,
+      format,
+      canvas,
+      grid,
+      { h: hPipeline, e: ePipeline, render: renderPipeline, bg0, bgH, bgEmpty, bgE, bgRender },
+      { param: paramBuf, pml: pmlBuf, ez: ezBuf, hx: hxBuf, hy: hyBuf, psiH: psiHBuf, psiE: psiEBuf, mat: matBuf, src: srcBuf },
+    );
+  }
+
+  resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(2, Math.floor(this.canvas.clientWidth * dpr) || this.canvas.width || 2);
+    const h = Math.max(2, Math.floor(this.canvas.clientHeight * dpr) || this.canvas.height || 2);
+    if (this.configured && this.canvas.width === w && this.canvas.height === h) return;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.context.configure({ device: this.device, format: this.format, alphaMode: 'opaque' });
+    this.configured = true;
+  }
+
+  setMaterials(words: Uint32Array) {
+    if (words.length !== this.material.length) {
+      throw new Error(`material length ${words.length} != ${this.material.length}`);
+    }
+    this.material.set(words);
+    this.device.queue.writeBuffer(this.matBuf, 0, this.material as unknown as BufferSource);
+  }
+
+  stampDisk(cx: number, cy: number, radius: number, word: number) {
+    const dirty = paintDisk(this.material, this.width, this.height, cx, cy, radius, word);
+    this.uploadDirty(dirty);
+  }
+
+  stampRect(x: number, y: number, w: number, h: number, word: number) {
+    const dirty = paintRect(this.material, this.width, this.height, x, y, w, h, word);
+    this.uploadDirty(dirty);
+  }
+
+  setSources(sources: readonly SourceSpec[]) {
+    const count = Math.min(sources.length, MAX_SOURCES);
+    const buf = new ArrayBuffer(MAX_SOURCES * SOURCE_STRIDE);
+    const view = new DataView(buf);
+    for (let i = 0; i < count; i++) {
+      const s = sources[i];
+      const o = i * SOURCE_STRIDE;
+      view.setUint32(o, s.kind, true);
+      view.setFloat32(o + 4, s.amplitude, true);
+      view.setFloat32(o + 8, s.omega, true);
+      view.setFloat32(o + 12, s.phase, true);
+      view.setFloat32(o + 16, s.x, true);
+      view.setFloat32(o + 20, s.y, true);
+      view.setFloat32(o + 24, s.x2, true);
+      view.setFloat32(o + 28, s.y2, true);
+      view.setFloat32(o + 32, s.t0, true);
+      view.setFloat32(o + 36, Math.max(s.tau, 1e-3), true);
+    }
+    this.device.queue.writeBuffer(this.srcBuf, 0, buf);
+    this.nSources = count;
+  }
+
+  step(n: number) {
+    if (this.disposed || n <= 0) return;
+    for (let i = 0; i < n; i++) {
+      this.time += this.dt;
+      this.writeParams();
+      const enc = this.device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(this.hPipeline);
+      pass.setBindGroup(0, this.bg0);
+      pass.setBindGroup(1, this.bgH);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.setPipeline(this.ePipeline);
+      pass.setBindGroup(0, this.bg0);
+      pass.setBindGroup(1, this.bgEmpty);
+      pass.setBindGroup(2, this.bgE);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.end();
+      this.device.queue.submit([enc.finish()]);
+    }
+  }
+
+  resetFields() {
+    const enc = this.device.createCommandEncoder();
+    enc.clearBuffer(this.ezBuf);
+    enc.clearBuffer(this.hxBuf);
+    enc.clearBuffer(this.hyBuf);
+    enc.clearBuffer(this.psiHBuf);
+    enc.clearBuffer(this.psiEBuf);
+    this.device.queue.submit([enc.finish()]);
+    this.time = 0;
+  }
+
+  render(view: RenderView) {
+    if (this.disposed) return;
+    this.view = view;
+    this.resize();
+    this.writeParams();
+    const enc = this.device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.context.getCurrentTexture().createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0.02, g: 0.024, b: 0.035, a: 1 },
+        },
+      ],
+    });
+    pass.setPipeline(this.renderPipeline);
+    pass.setBindGroup(0, this.bgRender);
+    pass.draw(3);
+    pass.end();
+    this.device.queue.submit([enc.finish()]);
+  }
+
+  async readEz(): Promise<Float32Array> {
+    const size = this.ezBuf.size;
+    const staging = this.device.createBuffer({
+      size,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const enc = this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(this.ezBuf, 0, staging, 0, size);
+    this.device.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const out = new Float32Array(size / 4);
+    out.set(new Float32Array(staging.getMappedRange()));
+    staging.unmap();
+    staging.destroy();
+    return out;
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const buf of [
+      this.paramBuf,
+      this.pmlBuf,
+      this.ezBuf,
+      this.hxBuf,
+      this.hyBuf,
+      this.psiHBuf,
+      this.psiEBuf,
+      this.matBuf,
+      this.srcBuf,
+    ]) {
+      buf.destroy();
+    }
+    this.device.destroy();
+  }
+
+  private uploadDirty(dirty: { x0: number; y0: number; x1: number; y1: number; touched: boolean }) {
+    if (!dirty.touched) return;
+    for (let y = dirty.y0; y <= dirty.y1; y++) {
+      const start = y * this.width + dirty.x0;
+      const count = dirty.x1 - dirty.x0 + 1;
+      const copy = new Uint32Array(this.material.subarray(start, start + count));
+      this.device.queue.writeBuffer(this.matBuf, start * 4, copy as unknown as BufferSource);
+    }
+  }
+
+  /** `time` is the timestamp of the Ez field just produced (the value sources were evaluated at). */
+  private writeParams() {
+    this.paramU[0] = this.width;
+    this.paramU[1] = this.height;
+    this.paramU[2] = this.width;
+    this.paramU[3] = this.nSources;
+    this.paramF[4] = this.dt;
+    this.paramF[5] = this.dt / MU;
+    this.paramF[6] = this.time;
+    this.paramF[7] = this.view.gain;
+    this.paramU[8] = this.view.mode === 'energy' ? 1 : 0;
+    this.paramU[9] = this.view.showMaterials ? 1 : 0;
+    this.device.queue.writeBuffer(this.paramBuf, 0, this.paramData);
+  }
+}

@@ -1,0 +1,330 @@
+import { LINE_HIT, WORKGROUP } from './constants';
+
+/**
+ * WGSL for the TMz leapfrog. The H and E kernels are the GPU image of CpuSim.stepH / stepE.
+ * CPML auxiliaries live in vec2 buffers:
+ *   psiH.x tracks ∂Ez/∂x for Hy, psiH.y tracks ∂Ez/∂y for Hx
+ *   psiE.x tracks ∂Hy/∂x for Ez, psiE.y tracks ∂Hx/∂y for Ez
+ */
+export const shaderSource = /* wgsl */ `
+struct Params {
+  width: u32,
+  height: u32,
+  pml_y_offset: u32,
+  n_sources: u32,
+  dt: f32,
+  db: f32,
+  time: f32,
+  gain: f32,
+  view_mode: u32,
+  show_mat: u32,
+  pad0: u32,
+  pad1: u32,
+}
+
+struct Source {
+  kind: u32,
+  amp: f32,
+  omega: f32,
+  phase: f32,
+  x: f32,
+  y: f32,
+  x2: f32,
+  y2: f32,
+  t0: f32,
+  tau: f32,
+  pad0: f32,
+  pad1: f32,
+}
+
+@group(0) @binding(0) var<storage, read> params: Params;
+@group(0) @binding(1) var<storage, read> pml: array<f32>;
+
+@group(1) @binding(0) var<storage, read> ez_ro: array<f32>;
+@group(1) @binding(1) var<storage, read_write> hx: array<f32>;
+@group(1) @binding(2) var<storage, read_write> hy: array<f32>;
+@group(1) @binding(3) var<storage, read_write> psi_h: array<vec2f>;
+
+@group(2) @binding(0) var<storage, read_write> ez: array<f32>;
+@group(2) @binding(1) var<storage, read> hx_ro: array<f32>;
+@group(2) @binding(2) var<storage, read> hy_ro: array<f32>;
+@group(2) @binding(3) var<storage, read_write> psi_e: array<vec2f>;
+@group(2) @binding(4) var<storage, read> material: array<u32>;
+@group(2) @binding(5) var<storage, read> sources: array<Source>;
+
+fn at(x: u32, y: u32) -> u32 {
+  return y * params.width + x;
+}
+
+fn pml_node_x(i: u32) -> vec3f {
+  let o = i * 6u;
+  return vec3f(pml[o], pml[o + 1u], pml[o + 2u]);
+}
+fn pml_face_x(i: u32) -> vec3f {
+  let o = i * 6u + 3u;
+  return vec3f(pml[o], pml[o + 1u], pml[o + 2u]);
+}
+fn pml_node_y(j: u32) -> vec3f {
+  let o = (params.pml_y_offset + j) * 6u;
+  return vec3f(pml[o], pml[o + 1u], pml[o + 2u]);
+}
+fn pml_face_y(j: u32) -> vec3f {
+  let o = (params.pml_y_offset + j) * 6u + 3u;
+  return vec3f(pml[o], pml[o + 1u], pml[o + 2u]);
+}
+
+fn ca_cb(word: u32) -> vec2f {
+  let kind = word & 0xFFu;
+  if (kind == 1u) {
+    return vec2f(0.0, 0.0);
+  }
+  var eps = 1.0;
+  if (kind == 2u) {
+    let milli = (word >> 8u) & 0xFFFFu;
+    eps = max(f32(milli) / 1000.0, 1.0);
+  }
+  return vec2f(1.0, params.dt / eps);
+}
+
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn update_h(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= params.width || y >= params.height) {
+    return;
+  }
+  let id = at(x, y);
+  var psi = psi_h[id];
+
+  if (y + 1u < params.height) {
+    let face = pml_face_y(y);
+    let d_ez = ez_ro[at(x, y + 1u)] - ez_ro[id];
+    let next = face.y * psi.y + face.x * d_ez;
+    psi.y = next;
+    hx[id] = hx[id] - params.db * (d_ez * face.z + next);
+  }
+
+  if (x + 1u < params.width) {
+    let face = pml_face_x(x);
+    let d_ez = ez_ro[at(x + 1u, y)] - ez_ro[id];
+    let next = face.y * psi.x + face.x * d_ez;
+    psi.x = next;
+    hy[id] = hy[id] + params.db * (d_ez * face.z + next);
+  }
+
+  psi_h[id] = psi;
+}
+
+fn waveform(src: Source, t: f32) -> f32 {
+  if (src.kind == 1u) {
+    let x = (t - src.t0) / max(src.tau, 1e-4);
+    let g = exp(-x * x);
+    if (src.omega == 0.0) {
+      return g;
+    }
+    return g * sin(src.omega * (t - src.t0));
+  }
+  return sin(src.omega * t + src.phase);
+}
+
+fn dist_to_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+  let abx = bx - ax;
+  let aby = by - ay;
+  let apx = px - ax;
+  let apy = py - ay;
+  let ab2 = abx * abx + aby * aby;
+  var t = 0.0;
+  if (ab2 > 1e-6) {
+    t = clamp((apx * abx + apy * aby) / ab2, 0.0, 1.0);
+  }
+  let dx = apx - abx * t;
+  let dy = apy - aby * t;
+  return sqrt(dx * dx + dy * dy);
+}
+
+fn nearest_cell(v: f32) -> i32 {
+  return i32(floor(v + 0.5));
+}
+
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn update_e(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= params.width || y >= params.height) {
+    return;
+  }
+  let id = at(x, y);
+  let border = x == 0u || y == 0u || x + 1u == params.width || y + 1u == params.height;
+  var value = 0.0;
+  if (!border) {
+    let word = material[id];
+    let coeff = ca_cb(word);
+    let node_x = pml_node_x(x);
+    let node_y = pml_node_y(y);
+    let d_hy = hy_ro[id] - hy_ro[at(x - 1u, y)];
+    let d_hx = hx_ro[id] - hx_ro[at(x, y - 1u)];
+    var psi = psi_e[id];
+    let psi_x = node_x.y * psi.x + node_x.x * d_hy;
+    let psi_y = node_y.y * psi.y + node_y.x * d_hx;
+    psi.x = psi_x;
+    psi.y = psi_y;
+    psi_e[id] = psi;
+    let curl = (d_hy * node_x.z + psi_x) - (d_hx * node_y.z + psi_y);
+    value = coeff.x * ez[id] + coeff.y * curl;
+    let kind = word & 0xFFu;
+    if (kind != 1u) {
+      let fx = f32(x);
+      let fy = f32(y);
+      for (var s = 0u; s < params.n_sources; s = s + 1u) {
+        let src = sources[s];
+        let wave = waveform(src, params.time);
+        if (src.kind == 2u) {
+          if (dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT}) {
+            value = value + src.amp * wave;
+          }
+        } else {
+          if (i32(x) == nearest_cell(src.x) && i32(y) == nearest_cell(src.y)) {
+            value = value + src.amp * wave;
+          }
+        }
+      }
+    } else {
+      value = 0.0;
+    }
+  }
+  ez[id] = value;
+}
+`;
+
+/** Fullscreen colormap. Reads Ez and materials as read-only storage (fragment stage). */
+export const renderShader = /* wgsl */ `
+struct Params {
+  width: u32,
+  height: u32,
+  pml_y_offset: u32,
+  n_sources: u32,
+  dt: f32,
+  db: f32,
+  time: f32,
+  gain: f32,
+  view_mode: u32,
+  show_mat: u32,
+  pad0: u32,
+  pad1: u32,
+}
+
+@group(0) @binding(0) var<storage, read> params: Params;
+@group(0) @binding(1) var<storage, read> ez: array<f32>;
+@group(0) @binding(2) var<storage, read> material: array<u32>;
+
+struct VsOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VsOut {
+  var positions = array<vec2f, 3>(
+    vec2f(-1.0, -1.0),
+    vec2f(3.0, -1.0),
+    vec2f(-1.0, 3.0),
+  );
+  // uv.y = 0 at the top of the screen, matching pointer y and row 0.
+  var uvs = array<vec2f, 3>(
+    vec2f(0.0, 1.0),
+    vec2f(2.0, 1.0),
+    vec2f(0.0, -1.0),
+  );
+  var out: VsOut;
+  out.pos = vec4f(positions[vid], 0.0, 1.0);
+  out.uv = uvs[vid];
+  return out;
+}
+
+fn at(x: u32, y: u32) -> u32 {
+  return y * params.width + x;
+}
+
+fn sample_ez(x: i32, y: i32) -> f32 {
+  let w = i32(params.width);
+  let h = i32(params.height);
+  let xx = clamp(x, 0, w - 1);
+  let yy = clamp(y, 0, h - 1);
+  return ez[at(u32(xx), u32(yy))];
+}
+
+fn sample_mat(x: i32, y: i32) -> u32 {
+  let w = i32(params.width);
+  let h = i32(params.height);
+  let xx = clamp(x, 0, w - 1);
+  let yy = clamp(y, 0, h - 1);
+  return material[at(u32(xx), u32(yy))];
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4f {
+  let w = i32(params.width);
+  let h = i32(params.height);
+  let uv = clamp(in.uv, vec2f(0.0), vec2f(0.9999));
+  let x = i32(uv.x * f32(w));
+  let y = i32(uv.y * f32(h));
+  let e = sample_ez(x, y);
+  let word = sample_mat(x, y);
+  let kind = word & 0xFFu;
+
+  if (params.show_mat != 0u && kind == 1u) {
+    var edge = 0.0;
+    if ((sample_mat(x - 1, y) & 0xFFu) != 1u) { edge = 1.0; }
+    if ((sample_mat(x + 1, y) & 0xFFu) != 1u) { edge = 1.0; }
+    if ((sample_mat(x, y - 1) & 0xFFu) != 1u) { edge = 1.0; }
+    if ((sample_mat(x, y + 1) & 0xFFu) != 1u) { edge = 1.0; }
+    let shade = 0.62 + 0.14 * (1.0 - uv.y) + 0.05 * (1.0 - uv.x);
+    let silver = vec3f(shade * 0.86, shade * 0.88, shade * 0.92);
+    let rim = vec3f(0.95, 0.96, 0.98) * edge;
+    return vec4f(mix(silver, rim, 0.55 * edge), 1.0);
+  }
+
+  let glow = (
+    abs(e)
+    + abs(sample_ez(x + 2, y))
+    + abs(sample_ez(x - 2, y))
+    + abs(sample_ez(x, y + 2))
+    + abs(sample_ez(x, y - 2))
+  ) * 0.2;
+
+  var color: vec3f;
+  if (params.view_mode == 1u) {
+    let mag = e * e;
+    let t = 1.0 - exp(-mag * params.gain * 0.85);
+    color = mix(vec3f(0.025, 0.028, 0.04), vec3f(0.95, 0.42, 0.12), smoothstep(0.0, 0.7, t));
+    color = mix(color, vec3f(1.0, 0.95, 0.88), smoothstep(0.45, 1.0, t));
+    color = color + vec3f(1.0, 0.75, 0.45) * glow * glow * params.gain * 0.15;
+  } else {
+    let s = e * params.gain;
+    let tone = 1.0 - exp(-abs(s));
+    let hot = tone * tone;
+    if (s >= 0.0) {
+      color = mix(vec3f(0.03, 0.034, 0.05), vec3f(0.86, 0.16, 0.18), tone);
+      color = color + vec3f(1.0, 0.78, 0.62) * hot * 0.72;
+    } else {
+      color = mix(vec3f(0.03, 0.034, 0.05), vec3f(0.20, 0.42, 0.96), tone);
+      color = color + vec3f(0.72, 0.86, 1.0) * hot * 0.6;
+    }
+    let bloom = 1.0 - exp(-glow * params.gain);
+    color = color + vec3f(0.85, 0.88, 0.95) * bloom * bloom * 0.28;
+  }
+
+  if (params.show_mat != 0u && kind == 2u) {
+    let milli = f32((word >> 8u) & 0xFFFFu) / 1000.0;
+    let strength = clamp((milli - 1.0) / 9.0, 0.0, 1.0);
+    let glass = vec3f(0.55, 0.82, 0.9);
+    let mix_amt = 0.36 + 0.38 * strength;
+    color = mix(color, color * glass + glass * 0.12, mix_amt);
+  }
+
+  let vx = uv.x * 2.0 - 1.0;
+  let vy = uv.y * 2.0 - 1.0;
+  let vignette = 1.0 - 0.18 * smoothstep(0.7, 1.25, vx * vx + vy * vy);
+  return vec4f(color * vignette, 1.0);
+}
+`;
