@@ -1,19 +1,21 @@
 /**
- * Stills and a short square clip of the apartment heatmap.
- * Forces WebGL2: a headless WebGPU swapchain readback has come back black.
+ * Deterministic launch clip (media/demo-1080.mp4), OG card (public/og.png),
+ * and desktop/phone stills of the apartment heatmap at steady state.
+ * Uses WebGL2 + `?capture=1` so software-GPU speed never stutters the clip.
  *
- *   node scripts/apartment-shot.mjs
+ *   BASE=http://127.0.0.1:4173 node scripts/apartment-shot.mjs
  */
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, copyFileSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const BASE = process.env.BASE ?? 'http://127.0.0.1:5173';
+const BASE = process.env.BASE ?? 'http://127.0.0.1:4173';
 const PORT = Number(process.env.CDP_PORT ?? 9333);
 const CHROME = process.env.CHROME ?? '/opt/google/chrome/chrome';
 const OUT = process.env.OUT ?? 'media';
 
 const CHROME_ARGS = [
+  '--headless=new',
   '--no-sandbox',
   '--disable-dev-shm-usage',
   '--disable-gpu-sandbox',
@@ -27,7 +29,7 @@ const CHROME_ARGS = [
   '--no-default-browser-check',
   '--disable-extensions',
   '--hide-scrollbars',
-  '--window-size=1280,800',
+  '--window-size=1280,1080',
 ];
 
 function launchChrome() {
@@ -99,11 +101,10 @@ class Page {
         ready: document.body?.dataset?.ready || '',
         backend: document.body?.dataset?.backend || '',
         grid: document.body?.dataset?.grid || '',
+        capture: typeof window.__maxwell,
         notice: !!document.querySelector('.notice'),
-        text: (document.querySelector('.notice')?.innerText || '').slice(0, 240),
-        err: document.body?.dataset?.selftest || '',
       })`);
-      if (state.notice || state.ready === '1') return state;
+      if (state.notice || (state.ready === '1' && state.capture === 'object')) return state;
       await delay(100);
     }
     throw new Error('page did not become ready');
@@ -141,81 +142,120 @@ async function setViewport(page, width, height, mobile) {
     screenWidth: width,
     screenHeight: height,
   });
+  await page.eval(`window.dispatchEvent(new Event('resize'))`);
+  await delay(120);
 }
 
 const child = launchChrome();
-await waitCdp();
-const page = await connect();
-mkdirSync(OUT, { recursive: true });
-mkdirSync('/opt/cursor/artifacts', { recursive: true });
+try {
+  await waitCdp();
+  const page = await connect();
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync('/opt/cursor/artifacts', { recursive: true });
 
-const url = `${BASE}/?preset=wifi&backend=webgl2&grid=1024&view=energy`;
-await setViewport(page, 1280, 800, false);
-const state = await page.goto(url);
-console.log('open', JSON.stringify(state));
-console.log('logs', page.logs.slice(-8));
+  const url = `${BASE}/?preset=wifi&backend=webgl2&grid=1024&view=energy&capture=1`;
+  await setViewport(page, 1080, 1080, false);
+  const state = await page.goto(url);
+  console.log('open', JSON.stringify(state));
 
-const info = await page.eval(`({
-  scale: document.querySelector('.readout-scale')?.textContent || '',
-  note: document.querySelector('.readout-note')?.textContent || '',
-  err: document.querySelector('.readout-err')?.textContent || '',
-  dots: document.querySelector('#overlay') ? 1 : 0,
-  tools: document.querySelector('.apt')?.hidden === false,
-})`);
-console.log('ui', JSON.stringify(info));
+  // Keep #sim visible for direct WebGL2 screenshots while hiding FPS/toolbar in tight mode.
+  await page.eval(`(() => {
+    document.body.dataset.tight = '1';
+    const sim = document.querySelector('#sim');
+    if (sim) sim.style.visibility = 'visible';
+    window.dispatchEvent(new Event('resize'));
+  })()`);
+  await delay(150);
 
-// Square frames while the wave crosses the flat. SwiftShader is a few steps a second.
-await setViewport(page, 1080, 1080, false);
-await page.eval(`document.body.dataset.tight = '1'`);
-await delay(300);
-const dir = '/tmp/apt-frames';
-rmSync(dir, { recursive: true, force: true });
-mkdirSync(dir, { recursive: true });
-const t0 = Date.now();
-let last = '';
-let fi = 0;
-while (Date.now() - t0 < 120000) {
-  const snap = await page.eval(`({
-    fps: document.body.dataset.fps || '',
-    exposure: document.body.dataset.exposure || '',
-    offset: document.body.dataset.offset || '',
-    rmse: document.body.dataset.rmse || '',
-    spearman: document.body.dataset.spearman || '',
-    arrived: document.body.dataset.arrived || '',
-    note: document.querySelector('.readout-note')?.textContent || '',
-  })`);
-  const line = JSON.stringify(snap);
-  if (line !== last) {
-    console.log('tick', Math.round((Date.now() - t0) / 1000), line);
-    last = line;
+  const dir = '/tmp/apt-launch-frames';
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+
+  const stepsPerFrame = 16;
+  const maxAnimFrames = 240;
+  let fi = 0;
+  let settledFrame = -1;
+  const t0 = Date.now();
+
+  // Warm a small initial ring so frame 0 already shows the router active.
+  await page.eval(`window.__maxwell.advance(32, true, true)`);
+
+  for (let i = 0; i < maxAnimFrames; i++) {
+    const shouldSample = i === 0 || i % 4 === 0 || settledFrame >= 0;
+    const res = await page.eval(`window.__maxwell.advance(${stepsPerFrame}, ${shouldSample}, true)`);
+    const file = `${dir}/f${String(fi).padStart(4, '0')}.png`;
+    await page.shot(file, 1080, 1080);
+    fi++;
+
+    if (res.steady?.settled && settledFrame < 0) {
+      settledFrame = i;
+      console.log(`settled at frame ${i}, simTime=${res.time}, elapsed=${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    }
+    if (i % 30 === 0 || i === settledFrame) {
+      const snap = await page.eval(`({
+        time: ${res.time},
+        steady: document.body.dataset.steady || '',
+        progress: document.body.dataset.settleProgress || '',
+        offset: document.body.dataset.offset || '',
+        rmse: document.body.dataset.rmse || '',
+        mae: document.body.dataset.mae || '',
+        spearman: document.body.dataset.spearman || '',
+        arrived: document.body.dataset.arrived || '',
+      })`);
+      console.log(`frame ${i} (${((Date.now() - t0) / 1000).toFixed(0)}s)`, JSON.stringify(snap));
+    }
+    // Keep 12 live frames after settling, then hold.
+    if (settledFrame >= 0 && i >= settledFrame + 12) break;
   }
-  if (fi < 40) {
-    await page.shot(`${dir}/f${String(fi).padStart(3, '0')}.png`, 1080, 1080);
+
+  // Hold on the settled steady-state frame for 2.5 seconds (75 frames at 30 fps).
+  const lastFile = `${dir}/f${String(fi - 1).padStart(4, '0')}.png`;
+  for (let h = 0; h < 75; h++) {
+    copyFileSync(lastFile, `${dir}/f${String(fi).padStart(4, '0')}.png`);
     fi++;
   }
-  if (snap.exposure === '1' && Number(snap.arrived) >= 8 && Date.now() - t0 > 90000) break;
-  await delay(4500);
-}
-console.log('frames', fi);
+  console.log(`total video frames: ${fi} (${(fi / 30).toFixed(1)}s at 30fps)`);
 
-await page.eval(`document.body.dataset.tight = ''`);
-await setViewport(page, 1280, 800, false);
-await delay(500);
-await page.shot(`${OUT}/apartment-desktop.png`, 1280, 800);
-await page.shot('/opt/cursor/artifacts/apartment-desktop.png', 1280, 800);
-
-await setViewport(page, 390, 844, true);
-await delay(700);
-await page.shot(`${OUT}/apartment-phone.png`, 390, 844);
-await page.shot('/opt/cursor/artifacts/apartment-phone.png', 390, 844);
-console.log('tail logs', page.logs.slice(-12));
-if (fi > 1) {
   execFileSync('ffmpeg', [
-    '-y', '-framerate', '4', '-i', `${dir}/f%03d.png`,
-    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
-    `${OUT}/apartment-1080.mp4`,
+    '-y', '-v', 'error',
+    '-framerate', '30',
+    '-i', `${dir}/f%04d.png`,
+    '-c:v', 'libx264',
+    '-pix_fmt', 'yuv420p',
+    '-crf', '20',
+    '-preset', 'medium',
+    '-movflags', '+faststart',
+    '-an',
+    `${OUT}/demo-1080.mp4`,
   ], { stdio: 'inherit' });
-  execFileSync('cp', [`${OUT}/apartment-1080.mp4`, '/opt/cursor/artifacts/apartment-1080.mp4']);
+  const mp4Mb = statSync(`${OUT}/demo-1080.mp4`).size / 1e6;
+  console.log(`${OUT}/demo-1080.mp4: ${mp4Mb.toFixed(2)} MB`);
+  copyFileSync(`${OUT}/demo-1080.mp4`, '/opt/cursor/artifacts/demo-1080.mp4');
+
+  // OG card: 1200x630, tight mode, settled steady-state heatmap.
+  await setViewport(page, 1200, 630, false);
+  await page.eval(`window.__maxwell.paint()`);
+  await delay(150);
+  await page.shot('public/og.png', 1200, 630);
+  copyFileSync('public/og.png', '/opt/cursor/artifacts/after-og.png');
+
+  // Desktop still: 1280x800 with full UI chrome.
+  await page.eval(`document.body.dataset.tight = ''`);
+  await setViewport(page, 1280, 800, false);
+  await page.eval(`window.__maxwell.paint()`);
+  await delay(150);
+  await page.shot(`${OUT}/apartment-desktop.png`, 1280, 800);
+  copyFileSync(`${OUT}/apartment-desktop.png`, '/opt/cursor/artifacts/after-desktop.png');
+
+  // Phone still: 390x844.
+  await setViewport(page, 390, 844, true);
+  await page.eval(`window.__maxwell.paint()`);
+  await delay(150);
+  await page.shot(`${OUT}/apartment-phone.png`, 390, 844);
+  copyFileSync(`${OUT}/apartment-phone.png`, '/opt/cursor/artifacts/after-phone.png');
+
+  console.log('logs:', page.logs.slice(-10));
+  try { page.ws.close(); } catch { /* ignore */ }
+} finally {
+  try { process.kill(-child.pid); } catch { try { child.kill(); } catch { /* ignore */ } }
 }
-try { page.ws.close(); } catch { /* ignore */ }
-try { process.kill(-child.pid); } catch { try { child.kill(); } catch { /* ignore */ } }
