@@ -1,38 +1,46 @@
 # maxwell sandbox
 
-![floor plan, router already on](media/hero.gif)
+the page opens on a two-bedroom plan and a 2.4 GHz router. the heat map is the time average of |Ez|², drawn in inferno (turbo is the other sequential map; the live Ez view is diverging). walls are drywall, concrete, glass, wood, or metal, with ITU-R P.2040 permittivity and loss. phone readings sit on the same colors.
 
-where does your wi-fi die? the page opens on a floor plan with a 2.4 GHz router. walls are drywall or concrete. the picture is a phosphor scope, green on black, and the heat view is a running average of |Ez|² so the dark rooms are the dead zones.
-
-it is a 2D TMz FDTD leapfrog on a Yee grid, on your GPU. no settings wall.
+it is a 2D TMz FDTD leapfrog on a Yee grid. WebGPU when the browser has it, WebGL2 otherwise. no settings wall.
 
 live: [maxwell-sandbox-five.vercel.app](https://maxwell-sandbox-five.vercel.app/)
 
-free-space wavelength at 2.4 GHz is 12.5 cm. the solver keeps 16 cells per that wavelength, so one cell is 7.8125 mm on every grid. a smaller grid is a smaller floor, not a coarser wave:
+the plan format is in [docs/apartment.md](docs/apartment.md). a worked example is [public/plans/example.json](public/plans/example.json): about 9.4 m by 7.0 m, ten made-up RSSI readings. photo import is the other path: the picture is a translucent underlay, two clicks and a distance set the scale, then you trace walls.
 
-| grid | floor | when |
-| --- | --- | --- |
-| 1024² | 8.0 m | WebGPU on a laptop |
-| 512² | 4.0 m | WebGPU on a phone, WebGL2 on a laptop |
-| 256² | 2.0 m | WebGL2 on a phone or a weak device |
-
-`?grid=` overrides that (multiple of 16, minimum 128). dropping the cell count but keeping an 8 m plan would leave 2.4 GHz with too few cells to propagate, so the phone path simulates a smaller room at the same resolution. the plan control accepts an image from the camera roll.
+the grid prefers 16 cells per vacuum wavelength and will coarsen to 10 if the plan does not fit. the corner note says when that happens. `?grid=` is the cap (multiple of 16, minimum 128). a 256² phone grid cannot hold this apartment at 10 cells per wavelength, so it clips and says so. `?grid=1024` keeps the whole plan.
 
 ## floor plan
 
-free-space wavelength at 2.4 GHz is 12.5 cm. the solver keeps 16 cells per that wavelength, so one cell is 7.8125 mm. a 1024-cell grid is an 8.0 m apartment. a 512-cell grid is 4.0 m of the same plan. outer walls and the structural wall are concrete (εr 6.5, normalized σ 0.25). partitions are drywall (εr 2.5, σ 0.02). σ is the code conductivity with ε0 = 1, picked so a wall a few centimetres thick actually eats the wave. `plan` uploads a drawing and thresholds dark pixels into whichever of those two you have selected.
+| control | what it does |
+| --- | --- |
+| photo | image underlay. not a threshold. scale it, then trace. |
+| json / save | load or download the plan, router, and readings. |
+| trace | wall segments. endpoints snap. 0 / 45 / 90 degrees snap. material is the button beside it. |
+| router | one soft sine. click to place. 2.4 or 5 switches the band and refits the grid. |
+| measure | click, type RSSI in dBm. the label is measured / simulated, after one global dB offset. |
+| scale | two points and a real distance. on a photo this sets metres per pixel. on a plan it rescales metres. |
+| inferno / turbo | sequential maps for the heat view. the trace view is always the diverging map. |
+| png | the field, the dots, and the error panel. |
+| copy link | walls, router, and readings in the hash when it fits. otherwise the json download. |
 
-the sample plan is built in. nothing to upload.
+the simulated dB at a dot is the time average of \|Ez\|², averaged over a disk of about λ/4. the offset is least squares. the panel shows that offset, RMSE, mean absolute error, and Spearman rank correlation. absolute router power is not known, so the offset absorbs it.
 
 ## stills
 
-| wi-fi, dead zones | double slit |
-| --- | --- |
-| ![wi-fi heatmap](media/wifi-heatmap.png) | ![double slit](media/double-slit.png) |
-| phased array, mid-sweep | pcb bend |
-| ![phased array](media/phased-array.png) | ![pcb bend](media/pcb-bend.png) |
+The apartment, WebGL2, after the wave has crossed the living room. Dots are phone RSSI over the simulated dB, once a single offset is fit. The note is the grid: 12 cells per wavelength because 16 did not fit.
 
-square clip: [media/demo-1080.mp4](media/demo-1080.mp4). wide: [media/demo-1920x1080.mp4](media/demo-1920x1080.mp4). both are silent, 10 seconds, 1080-class. frame 0 is the apartment with the router already ringing.
+| desktop | phone, 390×844 |
+| --- | --- |
+| ![apartment heatmap](media/apartment-desktop.png) | ![apartment on a phone](media/apartment-phone.png) |
+
+square clip, silent, about 6 seconds, the wave filling the plan: [media/apartment-1080.mp4](media/apartment-1080.mp4).
+
+| double slit | phased array |
+| --- | --- |
+| ![double slit](media/double-slit.png) | ![phased array](media/phased-array.png) |
+
+earlier launch clip: [media/demo-1080.mp4](media/demo-1080.mp4).
 
 ## controls
 
@@ -42,12 +50,11 @@ pointer events, so a finger does what a mouse does.
 
 | control | what it does |
 | --- | --- |
-| air / metal / drywall / concrete / glass | brush. drywall and concrete carry loss. glass uses the εr slider (1–10) and is lossless. |
-| router / pulse / line | sources. click to place, drag to move. router is a continuous sine. |
-| plan | upload a floor drawing. dark lines become the selected wall. the picker is a real image file input (`accept="image/*"`, no `capture`) so the camera roll is available. |
-| cells / λ | frequency, in grid cells per vacuum wavelength. the wi-fi plan uses 16. |
+| air / metal / drywall / concrete / glass | brush, on the toy presets. drywall and concrete carry ITU loss at the reference cell size. glass uses the εr slider (1–10) and is lossless. |
+| router / pulse / line | sources, on the toy presets. click to place, drag to move. |
+| cells / λ | frequency, in grid cells per vacuum wavelength. hidden on the apartment, where the fit owns it. |
 | steer | phased array only, ±60°. |
-| trace / heat | trace is the live field with a phosphor trail. heat is the running average of \|Ez\|². |
+| trace / heat | trace is signed Ez on a diverging map. heat is the running average of \|Ez\|² on inferno or turbo, stretched to a percentile window so a feed is not a dim blob. |
 | pause, clear | clear zeros the fields. geometry stays. |
 | rewind | runs the leapfrog backward. exact in lossless air, glass, and metal. the absorbing border does not give energy back. |
 | name | text preset. the on-screen keyboard works. 16px type so a phone does not zoom the page. |

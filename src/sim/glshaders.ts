@@ -1,3 +1,4 @@
+import { GLSL_CMAP } from '../colormap';
 import { LINE_HIT, MAX_SOURCES } from './constants';
 
 /**
@@ -98,7 +99,7 @@ vec2 caCb(uint word) {
   uint kind = word & 0xFFu;
   if (kind == 1u) return vec2(0.0);
   float eps = 1.0;
-  if (kind == 2u) {
+  if (kind >= 2u) {
     float milli = float((word >> 8u) & 0xFFFFu);
     eps = max(milli / 1000.0, 1.0);
   }
@@ -225,6 +226,9 @@ uniform int uView;
 uniform int uShowMat;
 uniform float uGain;
 uniform float uTime;
+uniform int uCmap;
+uniform float uLo;
+uniform float uHi;
 
 in vec2 vUv;
 out vec4 outColor;
@@ -247,9 +251,15 @@ float samplePersist(int x, int y) {
   return texelFetch(uPersist, ivec2(xx, yy), 0).r;
 }
 
-vec3 phosphor(float hot) {
-  float core = hot * hot;
-  return vec3(0.04 * hot + 0.25 * core, 0.62 * hot + 0.9 * core, 0.1 * hot + 0.28 * core);
+${GLSL_CMAP}
+
+vec3 wallRgb(uint kind) {
+  if (kind == 1u) return vec3(0.62, 0.64, 0.66);
+  if (kind == 3u) return vec3(0.90, 0.88, 0.84);
+  if (kind == 4u) return vec3(0.42, 0.40, 0.38);
+  if (kind == 5u) return vec3(0.73, 0.79, 0.83);
+  if (kind == 6u) return vec3(0.67, 0.52, 0.38);
+  return vec3(0.78, 0.82, 0.86);
 }
 
 float isEdge(int x, int y, uint kind) {
@@ -268,31 +278,23 @@ void main() {
   uint word = sampleMat(x, y);
   uint kind = word & 0xFFu;
   float trail = samplePersist(x, y);
-  float amp = abs(e) * uGain;
 
-  float hot;
+  vec3 color;
   if (uView == 1) {
-    hot = 1.0 - exp(-trail * uGain * 18.0);
+    float db = log(max(trail, 1e-20)) * 4.342944819;
+    float span = max(uHi - uLo, 1e-3);
+    float t = clamp((db - uLo) / span, 0.0, 1.0);
+    color = uCmap == 1 ? cmapTurbo(t) : cmapInferno(t);
   } else {
-    hot = 1.0 - exp(-(amp + trail * uGain * 4.0));
+    float t = clamp(0.5 + 0.5 * e / max(uHi, 1e-4), 0.0, 1.0);
+    color = cmapCoolwarm(t);
   }
 
-  vec3 color = phosphor(hot);
-  if (uShowMat != 0 && kind == 1u) {
-    float edge = isEdge(x, y, 1u);
-    color = vec3(0.02, 0.16, 0.05) + vec3(0.25, 0.85, 0.35) * edge;
-  } else if (uShowMat != 0 && kind == 2u) {
-    float sig = float((word >> 24u) & 0xFFu) / 200.0;
-    if (sig > 0.0) {
-      float edge = isEdge(x, y, 2u);
-      vec3 ink = vec3(0.015, 0.09 + sig * 0.25, 0.03) + vec3(0.12, 0.45, 0.16) * edge;
-      color = mix(color, ink, 0.72);
-    }
+  if (uShowMat != 0 && kind != 0u) {
+    vec3 base = wallRgb(kind);
+    float edge = isEdge(x, y, kind);
+    color = mix(base, base * 0.42 + vec3(0.07), edge);
   }
-
-  float scan = ((y & 1) == 1) ? 1.0 : 0.86;
-  float grain = fract(sin(float(x) * 12.9898 + float(y) * 78.233 + uTime * 0.15) * 43758.5453);
-  color = color * scan + vec3(0.0, (grain - 0.5) * 0.035, 0.0);
   outColor = vec4(color, 1.0);
 }
 `;

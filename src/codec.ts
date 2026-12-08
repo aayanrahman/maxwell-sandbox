@@ -1,3 +1,4 @@
+import { parseApartment, parseFit } from './plan';
 import type { Scene, SceneSource, Shape } from './scene';
 
 /**
@@ -49,6 +50,8 @@ export function parseScene(value: unknown): Scene {
       gain: clamp(num(params.gain) || 2.6, 0.05, 20),
       ...(typeof params.text === 'string' ? { text: cleanText(params.text) } : {}),
     },
+    ...(raw.apartment ? { apartment: parseApartment(raw.apartment) } : {}),
+    ...(raw.apartmentFit ? { apartmentFit: parseFit(raw.apartmentFit) } : {}),
   };
 }
 
@@ -76,6 +79,7 @@ function parseShape(value: unknown): Shape | null {
   };
   if (typeof s.epsR === 'number') shape.epsR = s.epsR;
   if (typeof s.sigma === 'number') shape.sigma = s.sigma;
+  if (typeof s.matKind === 'number') shape.matKind = s.matKind;
   if (typeof s.bits === 'string' && s.bits.length < 400_000) shape.bits = s.bits;
   if (typeof s.w === 'number') shape.w = s.w;
   if (typeof s.h === 'number') shape.h = s.h;

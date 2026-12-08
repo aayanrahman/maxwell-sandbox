@@ -61,7 +61,7 @@ export class WebGL2Backend implements MaxwellBackend {
   private readonly fmt: FloatFmt;
   private readonly sampleFmt: FloatFmt;
   private nSources = 0;
-  private view: RenderView = { mode: 'ez', gain: 1.35, showMaterials: true };
+  private view: RenderView = { mode: 'ez', gain: 1, showMaterials: true, cmap: 2, lo: -32, hi: 0.25 };
   private disposed = false;
 
   private readonly hProg: WebGLProgram;
@@ -113,7 +113,7 @@ export class WebGL2Backend implements MaxwellBackend {
     ]);
     this.pLoc = uniforms(gl, this.pProg, ['uEz', 'uPersist', 'uKeep']);
     this.dLoc = uniforms(gl, this.dProg, [
-      'uEz', 'uPersist', 'uMat', 'uWidth', 'uHeight', 'uView', 'uShowMat', 'uGain', 'uTime',
+      'uEz', 'uPersist', 'uMat', 'uWidth', 'uHeight', 'uView', 'uShowMat', 'uGain', 'uTime', 'uCmap', 'uLo', 'uHi',
     ]);
     this.bindSamplerUnits();
 
@@ -232,7 +232,7 @@ export class WebGL2Backend implements MaxwellBackend {
     gl.useProgram(this.dProg);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.clearColor(0.012, 0.02, 0.014, 1);
+    gl.clearColor(0.055, 0.05, 0.047, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     this.bindTex(0, ez);
     this.bindTex(1, persist);
@@ -243,12 +243,35 @@ export class WebGL2Backend implements MaxwellBackend {
     gl.uniform1i(this.dLoc.uShowMat, view.showMaterials ? 1 : 0);
     gl.uniform1f(this.dLoc.uGain, view.gain);
     gl.uniform1f(this.dLoc.uTime, this.time);
+    gl.uniform1i(this.dLoc.uCmap, view.cmap ?? (view.mode === 'energy' ? 0 : 2));
+    gl.uniform1f(this.dLoc.uLo, view.lo ?? -32);
+    gl.uniform1f(this.dLoc.uHi, view.hi ?? (view.mode === 'energy' ? -6 : 0.25));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
   async readEz(): Promise<Float32Array> {
     const mrt = this.ePing.pair[this.ePing.read];
     return readRed(this.gl, mrt.fbo, this.fmt, this.width, this.height);
+  }
+
+  async readEnergy(): Promise<Float32Array> {
+    const mrt = this.pPing.pair[this.pPing.read];
+    return readRed(this.gl, mrt.fbo, this.fmt, this.width, this.height);
+  }
+
+  /** Canvas RGBA, top row first. Used when a swapchain readback would be black. */
+  async readFrame(): Promise<Uint8Array> {
+    this.render(this.view);
+    const gl = this.gl;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const buf = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const out = new Uint8Array(w * h * 4);
+    const row = w * 4;
+    for (let y = 0; y < h; y++) out.set(buf.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+    return out;
   }
 
   dispose() {

@@ -11,11 +11,17 @@ export interface GridConfig {
 }
 
 export interface RenderView {
-  /** 'ez' is the signed field. 'energy' is |Ez| (a stand-in for energy density). */
+  /** 'ez' is the signed field. 'energy' is the time average of |Ez|². */
   mode: 'ez' | 'energy';
-  /** Multiplier inside the tone map 1 − exp(−|E| · gain). */
+  /** Kept for older callers. Exposure is the percentile window (lo, hi). */
   gain: number;
   showMaterials: boolean;
+  /** 0 inferno, 1 turbo, 2 coolwarm. Energy views use 0 or 1. Ez uses 2. */
+  cmap?: number;
+  /** Low end of the window. dB for energy, unused for Ez. */
+  lo?: number;
+  /** High end. dB for energy, |Ez| saturation for the diverging map. */
+  hi?: number;
 }
 
 /**
@@ -70,6 +76,8 @@ export interface MaxwellBackend {
   render(view: RenderView): void;
   /** Copy Ez back to the CPU. Required so tests can compare backends. */
   readEz(): Promise<Float32Array>;
+  /** Copy the running average of Ez². Same layout as readEz. */
+  readEnergy(): Promise<Float32Array>;
   dispose(): void;
 }
 

@@ -1,6 +1,24 @@
+import type { CmapName } from './colormap';
 import { decodeScene, encodeScene, normalizeTiming } from './codec';
 import { DEMO_GAIN, applyDemoTime, startDemo, type DemoHost } from './demo';
-import { maskFromMaterials, rasterizePlanImage, type WallKind } from './floorplan';
+import { examplePlan } from './examplePlan';
+import {
+  cellToMetre,
+  metreToCell,
+  metresPerPixel,
+  parseApartment,
+  planBounds,
+  sceneFromApartment,
+  serializeApartment,
+  snapEndpoint,
+  snapWallEnd,
+  wallEndpoints,
+  wallsToShapes,
+  type ApartmentDoc,
+  type Pt,
+} from './plan';
+import type { WallMaterial } from './materials';
+import { paintOverlay } from './overlay';
 import {
   PRESETS,
   materialWord,
@@ -16,6 +34,7 @@ import {
   type Scene,
   type SceneSource,
 } from './scene';
+import { diskMean, energyExposure, errorMetrics, ezExposure, powerDb } from './metrics';
 import { CONCRETE, DRYWALL, DEFAULT_GAIN } from './sim/constants';
 import { distToSeg } from './sim/cpu';
 import { createMaxwellBackend } from './sim/create';
@@ -25,11 +44,57 @@ import type { MaxwellBackend } from './sim/types';
 type Tool = 'air' | 'pec' | 'dielectric' | 'drywall' | 'concrete' | 'sine' | 'gaussian' | 'line';
 
 const PAINT: Tool[] = ['air', 'pec', 'dielectric', 'drywall', 'concrete'];
+const MAX_HASH = 7000;
+
+function wallThickness(material: WallMaterial): number {
+  if (material === 'concrete') return 0.2;
+  if (material === 'drywall') return 0.1;
+  if (material === 'wood') return 0.045;
+  if (material === 'glass') return 0.012;
+  return 0.6;
+}
+
+function letterbox(iw: number, ih: number, cw: number, ch: number) {
+  const s = Math.min(cw / Math.max(iw, 1), ch / Math.max(ih, 1));
+  const w = iw * s;
+  const h = ih * s;
+  return { x: (cw - w) / 2, y: (ch - h) / 2, w, h };
+}
+
+function fmtDb(v: number): string {
+  const r = Math.round(v);
+  return String(r).replace('-', '−');
+}
+
+function signedDb(v: number): string {
+  const r = v.toFixed(1);
+  return v >= 0 ? `+${r}` : r.replace('-', '−');
+}
+
+function downloadText(name: string, text: string, type: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 
 export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   const q = new URLSearchParams(location.search);
-  const gridN = Number(canvas.dataset.grid);
-  const grid = { width: gridN, height: gridN, pml: pmlFor(gridN) };
+  const budget = Number(canvas.dataset.grid) || 512;
+  let scene = await initialScene(budget);
+  normalizeTiming(scene);
+  if (q.get('view') === 'energy') scene.params.view = 'energy';
+  const steerQ = Number(q.get('steer'));
+  if (Number.isFinite(steerQ)) scene.params.steerDeg = Math.max(-60, Math.min(60, steerQ));
+  const stepsQ = Number(q.get('steps'));
+  if (Number.isFinite(stepsQ) && stepsQ >= 1) scene.params.stepsPerFrame = Math.min(16, Math.round(stepsQ));
+
+  const grid = {
+    width: scene.grid.width,
+    height: scene.grid.height,
+    pml: scene.apartmentFit?.pml ?? pmlFor(Math.min(scene.grid.width, scene.grid.height)),
+  };
 
   let backend: MaxwellBackend;
   try {
@@ -43,14 +108,6 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     return;
   }
 
-  let scene = await initialScene(grid.width, grid.height);
-  normalizeTiming(scene);
-  if (q.get('view') === 'energy') scene.params.view = 'energy';
-  const steerQ = Number(q.get('steer'));
-  if (Number.isFinite(steerQ)) scene.params.steerDeg = Math.max(-60, Math.min(60, steerQ));
-  const stepsQ = Number(q.get('steps'));
-  if (Number.isFinite(stepsQ) && stepsQ >= 1) scene.params.stepsPerFrame = Math.min(16, Math.round(stepsQ));
-
   const ui = buildChrome(root, scene);
   let tool: Tool = 'pec';
   let paused = false;
@@ -60,9 +117,25 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   let placingLine = false;
   let demoCancelled = false;
   let hashTimer = 0;
+  let swapping = false;
+  let aptTool: 'wall' | 'router' | 'measure' | 'scale' = 'router';
+  let wallMat: WallMaterial = 'drywall';
+  let cmapName: CmapName = 'inferno';
+  let exposure = { lo: -32, hi: -8, ez: 0.25 };
+  let report: { offset: number; rmse: number; mae: number; spearman: number } | null = null;
+  let simAtDots: number[] = [];
+  let draftStart: Pt | null = null;
+  let draftEnd: Pt | null = null;
+  let scalePts: Pt[] = [];
+  let underlay: { img: HTMLImageElement; mPerPx: number | null } | null = null;
+  let exposureBusy = false;
+  let frameN = 0;
+  const overlay = document.createElement('canvas');
+  overlay.id = 'overlay';
+  root.append(overlay);
 
   const host = {
-    grid: { width: grid.width, height: grid.height },
+    grid,
     get demoCancelled() {
       return demoCancelled;
     },
@@ -139,9 +212,14 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     ui.view.textContent = scene.params.view === 'energy' ? 'heat' : 'trace';
     ui.view.setAttribute('aria-pressed', scene.params.view === 'energy' ? 'true' : 'false');
     ui.blurb.textContent = presetBlurb(scene.params.preset);
-    ui.sub.textContent = scene.params.preset === 'text' ? 'type a name. copy the link.' : 'where does your wi-fi die?';
-    ui.legend.textContent = scene.params.preset === 'text' ? 'the shadow is the name' : 'dark = dead zone';
+    ui.sub.textContent = scene.params.preset === 'text' ? 'type a name. copy the link.' : 'sim against the phone';
+    ui.legend.textContent = scene.params.preset === 'text' ? 'the shadow is the name' : scene.params.view === 'energy' ? 'yellow is strong' : 'blue −  red +';
     ui.steerWrap.hidden = scene.params.preset !== 'phased-array';
+    const apt = Boolean(scene.apartment);
+    ui.apt.hidden = !apt;
+    ui.toy.hidden = apt;
+    refreshReadout();
+    markAptControls();
     ui.nameWrap.hidden = scene.params.preset !== 'text';
     if (document.activeElement !== ui.name) ui.name.value = scene.params.text ?? '';
     scheduleHash();
@@ -161,6 +239,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
             url.searchParams.delete('t');
             if (url.searchParams.get('preset') === 'text') url.searchParams.delete('preset');
           }
+          if (payload.length > MAX_HASH) return;
           history.replaceState(null, '', url.href);
         })
         .catch(() => {});
@@ -240,6 +319,10 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     demoCancelled = true;
+    if (scene.apartment) {
+      onAptDown(e);
+      return;
+    }
     canvas.setPointerCapture(e.pointerId);
     e.preventDefault();
     const p = cellOf(e);
@@ -308,6 +391,14 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
 
   canvas.addEventListener('pointermove', (e) => {
     moveRing(e);
+    if (draftStart && scene.apartmentFit) {
+      const m = eventMetre(e);
+      if (m) {
+        draftEnd = snapWallEnd(draftStart, m, wallEndpoints(scene.apartment?.walls ?? []), 0.18);
+        drawOverlay();
+      }
+      return;
+    }
     if (!canvas.hasPointerCapture(e.pointerId)) return;
     const events = e.getCoalescedEvents?.() ?? [e];
     const last = events[events.length - 1] ?? e;
@@ -343,6 +434,23 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   });
 
   const endPointer = (e: PointerEvent) => {
+    if (draftStart && draftEnd && scene.apartment) {
+      const len = Math.hypot(draftEnd.x - draftStart.x, draftEnd.y - draftStart.y);
+      if (len > 0.05) {
+        scene.apartment.walls.push({
+          x1: draftStart.x,
+          y1: draftStart.y,
+          x2: draftEnd.x,
+          y2: draftEnd.y,
+          material: wallMat,
+          thicknessM: wallThickness(wallMat),
+        });
+        syncApartment(false);
+      }
+      draftStart = null;
+      draftEnd = null;
+      drawOverlay();
+    }
     if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
     if (stroke) scheduleHash();
     stroke = null;
@@ -356,12 +464,18 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   for (const btn of ui.tools) {
     btn.addEventListener('click', () => setTool(btn.dataset.tool as Tool));
   }
-  setTool('sine');
+  if (!scene.apartment) setTool('sine');
 
   ui.preset.addEventListener('change', () => {
     demoCancelled = true;
-    scene = presetById(ui.preset.value, grid.width, grid.height);
-    applyScene(true);
+    const id = ui.preset.value;
+    underlay = null;
+    if (id === 'wifi') {
+      void remount(sceneFromApartment(structuredClone(examplePlan), budget));
+      return;
+    }
+    const next = id === 'text' ? presetText(budget, budget, ui.name.value) : presetById(id, budget, budget);
+    void remount(next);
   });
 
   let textTimer = 0;
@@ -449,22 +563,95 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     const file = ui.planFile.files?.[0];
     ui.planFile.value = '';
     if (!file) return;
-    const kind: WallKind = tool === 'concrete' ? 'concrete' : 'drywall';
-    rasterizePlanImage(file, grid.width, grid.height, kind)
-      .then((words) => {
-        backend.setMaterials(words);
-        scene.shapes = [maskFromMaterials(words, kind)];
-        scene.params.preset = 'wifi';
-        scene.params.view = 'energy';
-        host.setView('energy');
-        scheduleHash();
-        toast(ui, kind === 'concrete' ? 'plan → concrete' : 'plan → drywall');
-      })
-      .catch(() => toast(ui, 'plan failed'));
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      underlay = { img, mPerPx: null };
+      scalePts = [];
+      aptTool = 'scale';
+      if (!scene.apartment) {
+        scene.apartment = {
+          version: 1,
+          frequencyGhz: 2.4,
+          router: { x: 0, y: 0 },
+          walls: [],
+          measurements: [],
+        };
+      }
+      ui.apt.hidden = false;
+      ui.toy.hidden = true;
+      markAptControls();
+      drawOverlay();
+      toast(ui, 'two points, then the distance in metres');
+    };
+    img.onerror = () => toast(ui, 'image failed');
+    img.src = url;
   });
+  ui.jsonFile.addEventListener('change', () => {
+    const file = ui.jsonFile.files?.[0];
+    ui.jsonFile.value = '';
+    if (!file) return;
+    file
+      .text()
+      .then((text) => {
+        const doc = parseApartment(JSON.parse(text));
+        underlay = null;
+        return remount(sceneFromApartment(doc, budget));
+      })
+      .then(() => toast(ui, 'plan loaded'))
+      .catch(() => toast(ui, 'json failed'));
+  });
+  ui.saveJson.addEventListener('click', () => {
+    if (!scene.apartment) {
+      toast(ui, 'no plan');
+      return;
+    }
+    downloadText('apartment.json', serializeApartment(scene.apartment), 'application/json');
+  });
+  ui.exportPng.addEventListener('click', () => {
+    void exportPng();
+  });
+  for (const b of ui.mats) {
+    b.addEventListener('click', () => {
+      wallMat = (b.dataset.mat as WallMaterial) ?? 'drywall';
+      aptTool = 'wall';
+      markAptControls();
+    });
+  }
+  for (const b of ui.aptTools) {
+    b.addEventListener('click', () => {
+      aptTool = (b.dataset.apt as typeof aptTool) ?? 'wall';
+      scalePts = [];
+      draftStart = null;
+      markAptControls();
+    });
+  }
+  for (const b of ui.bands) {
+    b.addEventListener('click', () => {
+      if (!scene.apartment) return;
+      const ghz = Number(b.dataset.band);
+      if (ghz !== 2.4 && ghz !== 5) return;
+      if (ghz === scene.apartment.frequencyGhz) return;
+      scene.apartment.frequencyGhz = ghz;
+      void remount(sceneFromApartment(scene.apartment, budget, activeBounds()));
+    });
+  }
+  for (const b of ui.cmaps) {
+    b.addEventListener('click', () => {
+      cmapName = b.dataset.cmap === 'turbo' ? 'turbo' : 'inferno';
+      markAptControls();
+      paint();
+    });
+  }
   ui.copy.addEventListener('click', () => {
     scene.params.simTime = backend.time;
     const pending = encodeScene(scene).then((payload) => {
+      if (payload.length > MAX_HASH) {
+        if (scene.apartment) downloadText('apartment.json', serializeApartment(scene.apartment), 'application/json');
+        toast(ui, 'too big for a link. json downloaded.');
+        return location.href;
+      }
       const url = shareHref(payload);
       history.replaceState(null, '', url);
       return url;
@@ -482,7 +669,29 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       ui.pause.click();
     }
   });
-  window.addEventListener('resize', () => backend.resize());
+  const layoutCanvas = () => {
+    const bar = ui.toolbar.getBoundingClientRect().height || 0;
+    const availW = window.innerWidth;
+    const availH = Math.max(80, window.innerHeight - bar);
+    const aspect = grid.width / grid.height;
+    let w = availW;
+    let h = w / aspect;
+    if (h > availH) {
+      h = availH;
+      w = h * aspect;
+    }
+    const left = (availW - w) / 2;
+    const top = (availH - h) / 2;
+    for (const el of [canvas, overlay]) {
+      el.style.left = `${left}px`;
+      el.style.top = `${top}px`;
+      el.style.width = `${w}px`;
+      el.style.height = `${h}px`;
+    }
+    backend.resize();
+    drawOverlay();
+  };
+  window.addEventListener('resize', layoutCanvas);
   const vv = window.visualViewport;
   if (vv) {
     const liftToolbar = () => {
@@ -495,15 +704,425 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     ui.name.addEventListener('blur', () => window.setTimeout(liftToolbar, 60));
   }
 
+  const gridLabel = () => `${grid.width}×${grid.height} ${backend.kind}`;
+
+  const markAptControls = () => {
+    for (const b of ui.mats) b.setAttribute('aria-pressed', b.dataset.mat === wallMat ? 'true' : 'false');
+    for (const b of ui.aptTools) b.setAttribute('aria-pressed', b.dataset.apt === aptTool ? 'true' : 'false');
+    const ghz = String(scene.apartment?.frequencyGhz ?? 2.4);
+    for (const b of ui.bands) b.setAttribute('aria-pressed', b.dataset.band === ghz ? 'true' : 'false');
+    for (const b of ui.cmaps) b.setAttribute('aria-pressed', b.dataset.cmap === (cmapName === 'turbo' ? 'turbo' : 'inferno') ? 'true' : 'false');
+  };
+
+  const refreshReadout = () => {
+    const fit = scene.apartmentFit;
+    if (!fit) {
+      ui.readoutScale.textContent = '';
+      ui.readoutNote.textContent = '';
+      ui.readoutErr.textContent = '';
+      return;
+    }
+    ui.readoutScale.textContent = `${fit.cellsPerLambda} cells/λ · ${(fit.metresPerCell * 1000).toFixed(1)} mm/cell · ${scene.apartment?.frequencyGhz ?? ''} GHz`;
+    ui.readoutNote.textContent = fit.note ?? '';
+    const n = scene.apartment?.measurements.length ?? 0;
+    if (!report || n < 2) {
+      ui.readoutErr.textContent = n ? `${n} readings` : '';
+      return;
+    }
+    const rank = Number.isFinite(report.spearman) ? report.spearman.toFixed(2) : '—';
+    ui.readoutErr.textContent = `offset ${signedDb(report.offset)} dB\nrmse ${report.rmse.toFixed(1)} · mae ${report.mae.toFixed(1)}\nrank ${rank}`;
+  };
+
+  const activeBounds = () => {
+    if (underlay?.mPerPx) {
+      return {
+        minX: 0,
+        minY: 0,
+        maxX: underlay.img.naturalWidth * underlay.mPerPx,
+        maxY: underlay.img.naturalHeight * underlay.mPerPx,
+      };
+    }
+    return scene.apartment ? planBounds(scene.apartment) : { minX: 0, minY: 0, maxX: 1, maxY: 1 };
+  };
+
+  const syncApartment = (reset: boolean) => {
+    const doc = scene.apartment;
+    const fit = scene.apartmentFit;
+    if (!doc || !fit) return;
+    scene.shapes = wallsToShapes(doc, fit);
+    const cell = metreToCell(fit, doc.router.x, doc.router.y);
+    const amp = scene.sources[0]?.amplitude ?? 1.15;
+    scene.sources = [{ kind: 'sine', x: cell.x, y: cell.y, amplitude: amp }];
+    scene.params.cellsPerLambda = fit.cellsPerLambda;
+    backend.setMaterials(rasterize(scene));
+    backend.setSources(sourcesFromScene(scene));
+    if (reset) backend.resetFields();
+    scheduleHash();
+    refreshReadout();
+    drawOverlay();
+  };
+
+  const remount = async (next: Scene) => {
+    swapping = true;
+    const pml = next.apartmentFit?.pml ?? pmlFor(Math.min(next.grid.width, next.grid.height));
+    if (backend.width !== next.grid.width || backend.height !== next.grid.height || grid.pml !== pml) {
+      backend.dispose();
+      grid.width = next.grid.width;
+      grid.height = next.grid.height;
+      grid.pml = pml;
+      try {
+        backend = await createMaxwellBackend(canvas, grid);
+      } catch (err) {
+        swapping = false;
+        showWebGPUNotice(root, 'The solver failed to start.', err instanceof Error ? err.message : String(err));
+        return;
+      }
+      ui.rewind.hidden = typeof backend.stepBackward !== 'function';
+      backendReadout(backend);
+    }
+    scene = next;
+    normalizeTiming(scene);
+    applyScene(true);
+    swapping = false;
+    ui.gridLabel.textContent = gridLabel();
+    layoutCanvas();
+  };
+
+  const eventMetre = (e: PointerEvent): Pt | null => {
+    if (!scene.apartmentFit) return null;
+    const cell = cellOf(e);
+    return cellToMetre(scene.apartmentFit, cell.x, cell.y);
+  };
+
+  const screenOfCell = (p: Pt) => ({
+    x: ((p.x + 0.5) / grid.width) * canvas.clientWidth,
+    y: ((p.y + 0.5) / grid.height) * canvas.clientHeight,
+  });
+
+  const drawOverlay = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = canvas.clientWidth || window.innerWidth;
+    const h = canvas.clientHeight || window.innerHeight;
+    const pw = Math.max(2, Math.floor(w * dpr));
+    const ph = Math.max(2, Math.floor(h * dpr));
+    if (overlay.width !== pw || overlay.height !== ph) {
+      overlay.width = pw;
+      overlay.height = ph;
+    }
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const fit = scene.apartmentFit;
+    const doc = scene.apartment;
+    const lines: { x1: number; y1: number; x2: number; y2: number; color: string }[] = [];
+    if (draftStart && draftEnd && fit) {
+      const a = screenOfCell(metreToCell(fit, draftStart.x, draftStart.y));
+      const b = screenOfCell(metreToCell(fit, draftEnd.x, draftEnd.y));
+      lines.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, color: '#1c1915' });
+    }
+    let frame: { img: CanvasImageSource; x: number; y: number; w: number; h: number; alpha: number } | null = null;
+    if (underlay && fit && underlay.mPerPx) {
+      const p0 = screenOfCell(metreToCell(fit, 0, 0));
+      const p1 = screenOfCell(metreToCell(fit, underlay.img.naturalWidth * underlay.mPerPx, underlay.img.naturalHeight * underlay.mPerPx));
+      frame = {
+        img: underlay.img,
+        x: p0.x,
+        y: p0.y,
+        w: p1.x - p0.x,
+        h: p1.y - p0.y,
+        alpha: aptTool === 'wall' || aptTool === 'scale' ? 0.55 : 0.28,
+      };
+    } else if (underlay && underlay.mPerPx == null) {
+      const box = letterbox(underlay.img.naturalWidth, underlay.img.naturalHeight, w, h);
+      frame = { img: underlay.img, ...box, alpha: 0.88 };
+    }
+    const dots: { x: number; y: number; t: number; label: string }[] = [];
+    if (doc && fit) {
+      const offset = report?.offset ?? 0;
+      doc.measurements.forEach((m, i) => {
+        const s = screenOfCell(metreToCell(fit, m.x, m.y));
+        const sim = simAtDots[i];
+        const arrived = sim !== undefined && sim > -100 && report;
+        const simDbm = arrived ? sim + offset : null;
+        const measuredAsSim = m.rssiDbm - (report?.offset ?? 0);
+        const span = Math.max(1e-3, exposure.hi - exposure.lo);
+        const t = simDbm == null ? 0.55 : (measuredAsSim - exposure.lo) / span;
+        const label = simDbm == null ? fmtDb(m.rssiDbm) : `${fmtDb(m.rssiDbm)} / ${fmtDb(simDbm)}`;
+        dots.push({ x: s.x, y: s.y, t: Math.min(1, Math.max(0, t)), label });
+      });
+    }
+    let cross: { x: number; y: number } | null = null;
+    if (aptTool === 'scale' && scalePts.length === 1) {
+      if (underlay && underlay.mPerPx == null) {
+        const box = letterbox(underlay.img.naturalWidth, underlay.img.naturalHeight, w, h);
+        cross = {
+          x: box.x + (scalePts[0].x / underlay.img.naturalWidth) * box.w,
+          y: box.y + (scalePts[0].y / underlay.img.naturalHeight) * box.h,
+        };
+      } else if (fit) cross = screenOfCell(metreToCell(fit, scalePts[0].x, scalePts[0].y));
+    }
+    paintOverlay(ctx, w, h, {
+      underlay: frame,
+      lines,
+      dots,
+      cmap: scene.params.view === 'energy' ? (cmapName === 'turbo' ? 'turbo' : 'inferno') : 'coolwarm',
+      cross,
+    });
+  };
+
+  const askNumber = (label: string, initial: string) =>
+    new Promise<number | null>((resolve) => {
+      ui.sheet.hidden = false;
+      ui.sheetLabel.textContent = label;
+      ui.sheetInput.value = initial;
+      ui.sheetInput.focus();
+      const finish = (value: number | null) => {
+        ui.sheet.hidden = true;
+        ui.sheet.removeEventListener('submit', onSubmit);
+        ui.sheetCancel.removeEventListener('click', onCancel);
+        resolve(value);
+      };
+      const onSubmit = (ev: Event) => {
+        ev.preventDefault();
+        const n = Number(ui.sheetInput.value);
+        finish(Number.isFinite(n) ? n : null);
+      };
+      const onCancel = () => finish(null);
+      ui.sheet.addEventListener('submit', onSubmit);
+      ui.sheetCancel.addEventListener('click', onCancel);
+    });
+
+  const imagePixel = (e: PointerEvent): Pt | null => {
+    if (!underlay) return null;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    const box = letterbox(underlay.img.naturalWidth, underlay.img.naturalHeight, w, h);
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (x < box.x || y < box.y || x > box.x + box.w || y > box.y + box.h) return null;
+    return {
+      x: ((x - box.x) / box.w) * underlay.img.naturalWidth,
+      y: ((y - box.y) / box.h) * underlay.img.naturalHeight,
+    };
+  };
+
+  const finishImageScale = async () => {
+    const [a, b] = scalePts;
+    scalePts = [];
+    if (!underlay || !a || !b) return;
+    const metres = await askNumber('distance, metres', '2');
+    if (metres == null || !(metres > 0)) {
+      toast(ui, 'scale cancelled');
+      return;
+    }
+    let mPerPx = 0;
+    try {
+      mPerPx = metresPerPixel(a, b, metres);
+    } catch {
+      toast(ui, 'pick two different points');
+      return;
+    }
+    underlay.mPerPx = mPerPx;
+    const bounds = {
+      minX: 0,
+      minY: 0,
+      maxX: underlay.img.naturalWidth * mPerPx,
+      maxY: underlay.img.naturalHeight * mPerPx,
+    };
+    const doc: ApartmentDoc = {
+      version: 1,
+      frequencyGhz: scene.apartment?.frequencyGhz ?? 2.4,
+      router: { x: bounds.maxX * 0.5, y: bounds.maxY * 0.45 },
+      walls: [],
+      measurements: [],
+    };
+    aptTool = 'wall';
+    wallMat = 'drywall';
+    await remount(sceneFromApartment(doc, budget, bounds));
+    toast(ui, 'trace the walls');
+  };
+
+  const finishMetreScale = async () => {
+    const [a, b] = scalePts;
+    scalePts = [];
+    const doc = scene.apartment;
+    if (!doc || !a || !b) return;
+    const metres = await askNumber('distance, metres', '2');
+    if (metres == null || !(metres > 0)) return;
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    if (d < 1e-6) return;
+    const f = metres / d;
+    const scalePt = (p: Pt): Pt => ({ x: a.x + (p.x - a.x) * f, y: a.y + (p.y - a.y) * f });
+    doc.router = scalePt(doc.router);
+    doc.walls = doc.walls.map((w) => {
+      const p1 = scalePt({ x: w.x1, y: w.y1 });
+      const p2 = scalePt({ x: w.x2, y: w.y2 });
+      return { ...w, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+    });
+    doc.measurements = doc.measurements.map((m) => {
+      const p = scalePt(m);
+      return { x: p.x, y: p.y, rssiDbm: m.rssiDbm };
+    });
+    if (underlay?.mPerPx) underlay.mPerPx *= f;
+    await remount(sceneFromApartment(doc, budget, activeBounds()));
+    toast(ui, 'scale updated');
+  };
+
+  const onAptDown = (e: PointerEvent) => {
+    if (aptTool === 'scale' && underlay && underlay.mPerPx == null) {
+      const px = imagePixel(e);
+      if (!px) return;
+      scalePts.push(px);
+      drawOverlay();
+      if (scalePts.length >= 2) void finishImageScale();
+      else toast(ui, 'second point');
+      return;
+    }
+    const m = eventMetre(e);
+    if (!m || !scene.apartment) {
+      toast(ui, 'set the scale first');
+      return;
+    }
+    if (aptTool === 'wall') {
+      const hit = snapEndpoint(m, wallEndpoints(scene.apartment.walls), 0.18);
+      draftStart = hit ?? m;
+      draftEnd = draftStart;
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (aptTool === 'router') {
+      scene.apartment.router = m;
+      syncApartment(false);
+      toast(ui, 'router');
+      return;
+    }
+    if (aptTool === 'measure') {
+      const at = m;
+      void askNumber('RSSI, dBm', '-60').then((v) => {
+        if (v == null || !scene.apartment) return;
+        scene.apartment.measurements.push({ x: at.x, y: at.y, rssiDbm: v });
+        syncApartment(false);
+      });
+      return;
+    }
+    scalePts.push(m);
+    drawOverlay();
+    if (scalePts.length >= 2) void finishMetreScale();
+    else toast(ui, 'second point');
+  };
+
+  const sampleExposure = async () => {
+    if (exposureBusy || swapping) return;
+    exposureBusy = true;
+    try {
+      if (scene.params.view === 'energy' || scene.apartment) {
+        const energy = await backend.readEnergy();
+        const win = energyExposure(energy, backend.width, backend.height, grid.pml);
+        exposure.lo = win.lo;
+        exposure.hi = win.hi;
+        const doc = scene.apartment;
+        const fit = scene.apartmentFit;
+        if (doc && fit && doc.measurements.length) {
+          const radius = Math.max(1, fit.cellsPerLambda / 4);
+          simAtDots = doc.measurements.map((m) => {
+            const c = metreToCell(fit, m.x, m.y);
+            return powerDb(diskMean(energy, backend.width, backend.height, c.x, c.y, radius));
+          });
+          // Cells the wave has not reached sit on the log floor and would
+          // dominate the offset. Fit only the points with real power.
+          const arrived = simAtDots
+            .map((s, i) => ({ s, m: doc.measurements[i].rssiDbm }))
+            .filter((p) => p.s > -100);
+          if (arrived.length >= 2) {
+            const next = errorMetrics(
+              arrived.map((p) => p.s),
+              arrived.map((p) => p.m),
+            );
+            report = next;
+            document.body.dataset.offset = next.offset.toFixed(2);
+            document.body.dataset.rmse = next.rmse.toFixed(2);
+            document.body.dataset.mae = next.mae.toFixed(2);
+            document.body.dataset.spearman = Number.isFinite(next.spearman) ? next.spearman.toFixed(3) : '';
+            document.body.dataset.arrived = String(arrived.length);
+          }
+        }
+      }
+      if (scene.params.view === 'ez') {
+        const ez = await backend.readEz();
+        exposure.ez = ezExposure(ez, backend.width, backend.height, grid.pml);
+      }
+      document.body.dataset.exposure = '1';
+      refreshReadout();
+    } catch {
+      /* the device may have been replaced mid-read */
+    } finally {
+      exposureBusy = false;
+    }
+  };
+
+  const exportPng = async () => {
+    drawOverlay();
+    const w = canvas.clientWidth || 2;
+    const h = canvas.clientHeight || 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const out = document.createElement('canvas');
+    out.width = Math.floor(w * dpr);
+    out.height = Math.floor(h * dpr);
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+    ctx.scale(dpr, dpr);
+    const reader = (backend as MaxwellBackend & { readFrame?: () => Promise<Uint8Array> }).readFrame;
+    let drew = false;
+    if (reader) {
+      try {
+        const rgba = await reader.call(backend);
+        const fw = canvas.width;
+        const fh = canvas.height;
+        if (rgba.length === fw * fh * 4) {
+          const tmp = document.createElement('canvas');
+          tmp.width = fw;
+          tmp.height = fh;
+          tmp.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(rgba), fw, fh), 0, 0);
+          ctx.drawImage(tmp, 0, 0, w, h);
+          drew = true;
+        }
+      } catch {
+        drew = false;
+      }
+    }
+    if (!drew) ctx.drawImage(canvas, 0, 0, w, h);
+    ctx.drawImage(overlay, 0, 0, w, h);
+    const text = [ui.readoutScale.textContent, ui.readoutNote.textContent, ui.readoutErr.textContent].filter(Boolean).join('\n');
+    if (text) {
+      ctx.font = '12px "Avenir Next", "Segoe UI", Helvetica, sans-serif';
+      const lines = text.split('\n');
+      ctx.fillStyle = '#f4f1ea';
+      ctx.fillRect(8, 8, 300, lines.length * 16 + 12);
+      ctx.fillStyle = '#1c1915';
+      lines.forEach((line, i) => ctx.fillText(line, 16, 24 + i * 16));
+    }
+    const a = document.createElement('a');
+    a.href = out.toDataURL('image/png');
+    a.download = 'maxwell-apartment.png';
+    a.click();
+  };
+
   applyScene(true);
-  ui.gridLabel.textContent = `${grid.width}² ${backend.kind}`;
+  ui.gridLabel.textContent = gridLabel();
 
   const paint = () => {
+    if (swapping) return;
+    const energy = scene.params.view === 'energy';
     backend.render({
       mode: scene.params.view,
       gain: scene.params.gain ?? DEFAULT_GAIN,
       showMaterials: true,
+      cmap: energy ? (cmapName === 'turbo' ? 1 : 0) : 2,
+      lo: exposure.lo,
+      hi: energy ? exposure.hi : exposure.ez,
     });
+    drawOverlay();
   };
 
   backendReadout(backend);
@@ -527,6 +1146,10 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       ui.fps.textContent = `${fps.toFixed(0)} fps`;
       document.body.dataset.fps = fps.toFixed(1);
     }
+    if (swapping) {
+      requestAnimationFrame(loop);
+      return;
+    }
     if (!paused) {
       const n = scene.params.stepsPerFrame;
       if (reverse && backend.stepBackward) {
@@ -540,17 +1163,20 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
         }
       } else backend.step(n);
     }
+    frameN++;
+    if (frameN % 24 === 0) void sampleExposure();
     paint();
     if (!document.body.dataset.ready) document.body.dataset.ready = '1';
     requestAnimationFrame(loop);
   };
+  layoutCanvas();
   requestAnimationFrame(loop);
 }
 
-async function initialScene(w: number, h: number): Promise<Scene> {
+async function initialScene(budget: number): Promise<Scene> {
   const search = new URLSearchParams(location.search);
   if (search.get('demo') === '1') {
-    const scene = presetWifi(w, h);
+    const scene = presetWifi(budget, budget);
     scene.params.view = 'ez';
     scene.params.stepsPerFrame = 1;
     scene.params.gain = DEMO_GAIN;
@@ -562,15 +1188,21 @@ async function initialScene(w: number, h: number): Promise<Scene> {
   if (hash && !search.has('demo')) {
     try {
       const scene = await decodeScene(hash);
-      if (scene.grid.width !== w || scene.grid.height !== h) return scaleScene(scene, w, h);
+      if (scene.apartment) {
+        const maxSide = Math.max(scene.grid.width, scene.grid.height);
+        if (scene.apartmentFit && maxSide <= budget + 16) return scene;
+        return sceneFromApartment(scene.apartment, budget);
+      }
+      if (scene.grid.width !== budget || scene.grid.height !== budget) return scaleScene(scene, budget, budget);
       return scene;
     } catch {
       /* fall through to a preset */
     }
   }
   const preset = search.get('preset') ?? 'wifi';
-  if (preset === 'text') return presetText(w, h, search.get('t'));
-  return presetById(preset, w, h);
+  if (preset === 'text') return presetText(budget, budget, search.get('t'));
+  if (preset === 'wifi' || preset === 'floorplan' || preset === 'wi-fi') return presetWifi(budget, budget);
+  return presetById(preset, budget, budget);
 }
 
 function scaleScene(scene: Scene, w: number, h: number): Scene {
@@ -605,16 +1237,53 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     'beforeend',
     `
     <header class="hud">
-      <h1 class="mark">maxwell <span>// wi-fi</span></h1>
-      <p class="sub">where does your wi-fi die?</p>
+      <h1 class="mark">maxwell</h1>
+      <p class="sub"></p>
       <p class="blurb"></p>
     </header>
+    <div class="readout" aria-live="polite">
+      <div class="readout-scale"></div>
+      <div class="readout-note"></div>
+      <div class="readout-err"></div>
+    </div>
     <div class="stats"><strong class="fps">— fps</strong><div class="grid"></div></div>
-    <div class="legend">dark = dead zone</div>
+    <div class="legend"></div>
     <div id="ring" hidden></div>
     <div id="pen" hidden></div>
     <div class="toolbar" role="toolbar" aria-label="Simulation controls">
       <select class="preset" aria-label="Preset"></select>
+      <div class="apt">
+        <div class="group" role="group" aria-label="Wall material">
+          <button class="tool apt-mat" data-mat="drywall" type="button">drywall</button>
+          <button class="tool apt-mat" data-mat="concrete" type="button">concrete</button>
+          <button class="tool apt-mat" data-mat="glass" type="button">glass</button>
+          <button class="tool apt-mat" data-mat="wood" type="button">wood</button>
+          <button class="tool apt-mat" data-mat="metal" type="button">metal</button>
+        </div>
+        <div class="group" role="group" aria-label="Plan tool">
+          <button class="tool apt-tool" data-apt="wall" type="button">trace</button>
+          <button class="tool apt-tool" data-apt="router" type="button">router</button>
+          <button class="tool apt-tool" data-apt="measure" type="button">measure</button>
+          <button class="tool apt-tool" data-apt="scale" type="button">scale</button>
+        </div>
+        <div class="group" role="group" aria-label="Band">
+          <button class="tool band" data-band="2.4" type="button">2.4</button>
+          <button class="tool band" data-band="5" type="button">5</button>
+        </div>
+        <div class="group" role="group" aria-label="Colormap">
+          <button class="tool cmap" data-cmap="inferno" type="button">inferno</button>
+          <button class="tool cmap" data-cmap="turbo" type="button">turbo</button>
+        </div>
+        <label class="act plan">photo
+          <input class="plan-file" type="file" accept="image/*" />
+        </label>
+        <label class="act plan">json
+          <input class="json-file" type="file" accept="application/json,.json" />
+        </label>
+        <button class="act save-json" type="button">save</button>
+        <button class="act export" type="button">png</button>
+      </div>
+      <div class="toy">
       <label class="name-wrap" hidden>name
         <input class="name" type="text" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="18" placeholder="type a name" aria-label="Name to diffract" />
       </label>
@@ -639,15 +1308,19 @@ function buildChrome(root: HTMLElement, scene: Scene) {
       <label class="slider steer-wrap">steer <b class="steer-label">0°</b>
         <input class="steer" type="range" min="-60" max="60" step="1" value="${scene.params.steerDeg}" aria-label="Array steering angle" />
       </label>
-      <label class="act plan">plan
-        <input class="plan-file" type="file" accept="image/*" />
-      </label>
+      </div>
       <button class="act view" type="button" aria-pressed="true">heat</button>
       <button class="act pause" type="button" aria-pressed="false">pause</button>
       <button class="act rewind" type="button" aria-pressed="false">rewind</button>
       <button class="act clear" type="button">clear</button>
       <button class="copy" type="button">copy link</button>
     </div>
+    <form class="sheet" hidden>
+      <span class="sheet-label"></span>
+      <input class="sheet-input" inputmode="decimal" autocomplete="off" />
+      <button type="submit">ok</button>
+      <button class="sheet-cancel" type="button">cancel</button>
+    </form>
     <div class="toast" role="status"></div>
     `,
   );
@@ -660,7 +1333,23 @@ function buildChrome(root: HTMLElement, scene: Scene) {
   }
   return {
     preset,
-    tools: [...root.querySelectorAll<HTMLButtonElement>('button.tool')],
+    tools: [...root.querySelectorAll<HTMLButtonElement>('button.tool[data-tool]')],
+    apt: root.querySelector<HTMLElement>('.apt')!,
+    toy: root.querySelector<HTMLElement>('.toy')!,
+    mats: [...root.querySelectorAll<HTMLButtonElement>('.apt-mat')],
+    aptTools: [...root.querySelectorAll<HTMLButtonElement>('.apt-tool')],
+    bands: [...root.querySelectorAll<HTMLButtonElement>('.band')],
+    cmaps: [...root.querySelectorAll<HTMLButtonElement>('.cmap')],
+    jsonFile: root.querySelector<HTMLInputElement>('.json-file')!,
+    saveJson: root.querySelector<HTMLButtonElement>('.save-json')!,
+    exportPng: root.querySelector<HTMLButtonElement>('.export')!,
+    readoutScale: root.querySelector<HTMLElement>('.readout-scale')!,
+    readoutNote: root.querySelector<HTMLElement>('.readout-note')!,
+    readoutErr: root.querySelector<HTMLElement>('.readout-err')!,
+    sheet: root.querySelector<HTMLFormElement>('.sheet')!,
+    sheetLabel: root.querySelector<HTMLElement>('.sheet-label')!,
+    sheetInput: root.querySelector<HTMLInputElement>('.sheet-input')!,
+    sheetCancel: root.querySelector<HTMLButtonElement>('.sheet-cancel')!,
     freq: root.querySelector<HTMLInputElement>('.freq')!,
     freqLabel: root.querySelector<HTMLElement>('.freq-label')!,
     eps: root.querySelector<HTMLInputElement>('.eps')!,

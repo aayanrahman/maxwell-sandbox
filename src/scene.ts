@@ -3,18 +3,17 @@ import {
   DEFAULT_EPS,
   DEFAULT_GAIN,
   DEFAULT_STEPS_PER_FRAME,
-  CONCRETE,
-  DRYWALL,
   MAT_AIR,
   MAT_DIELECTRIC,
   MAT_PEC,
-  WIFI_CELLS_PER_LAMBDA,
   arrayPhase,
   omegaFromCellsPerLambda,
   packMaterial,
 } from './sim/constants';
 import { base64urlDecode } from './codec';
+import { examplePlan } from './examplePlan';
 import { layoutText, TEXT_LAMBDA } from './glyph';
+import { sceneFromApartment, type ApartmentDoc, type PlanFit } from './plan';
 import { paintDisk, paintPolyline, paintRect } from './sim/paint';
 import type { SourceSpec } from './sim/types';
 
@@ -35,6 +34,11 @@ export interface Shape {
   r?: number;
   radius?: number;
   points?: Array<[number, number]>;
+  /**
+   * Packed kind when this is an apartment wall (3 drywall, 4 concrete,
+   * 5 glass, 6 wood, 1 metal). Omitted for the older air / PEC / glass brushes.
+   */
+  matKind?: number;
 }
 
 export interface SceneSource {
@@ -75,6 +79,10 @@ export interface Scene {
   shapes: Shape[];
   sources: SceneSource[];
   params: SceneParams;
+  /** Metre-space plan. Present for the wi-fi scene and for traced apartments. */
+  apartment?: ApartmentDoc;
+  /** Grid mapping that produced `shapes`. Share links store it so the scale survives. */
+  apartmentFit?: PlanFit;
 }
 
 export function materialWord(material: MaterialName, epsR = 1, sigma = 0): number {
@@ -102,7 +110,10 @@ export function rasterize(scene: Scene): Uint32Array {
   const { width, height } = scene.grid;
   const mat = new Uint32Array(width * height);
   for (const shape of scene.shapes) {
-    const word = materialWord(shape.material, shape.epsR, shape.sigma ?? 0);
+    const word =
+      shape.matKind !== undefined
+        ? packMaterial(shape.matKind, shape.epsR ?? 1, shape.sigma ?? 0)
+        : materialWord(shape.material, shape.epsR, shape.sigma ?? 0);
     if (shape.kind === 'mask' && shape.bits) {
       paintMask(mat, width, height, shape.bits, word);
     } else if (shape.kind === 'rect') {
@@ -390,47 +401,12 @@ export function presetPatch(w: number, h: number): Scene {
   };
 }
 
-function wallBand(x: number, y: number, w: number, h: number, concrete: boolean): Shape {
-  const spec = concrete ? CONCRETE : DRYWALL;
-  return { kind: 'rect', material: 'dielectric', epsR: spec.epsR, sigma: spec.sigma, x, y, w, h };
-}
-
 /**
- * Sample apartment. The grid is the plan: 16 cells is one 12.5 cm wavelength,
- * so 1024 cells is 8.0 m. Outer walls and the structural wall are concrete;
- * the partitions are drywall. The router sits in the large room.
+ * Sample two-bedroom, fitted into a grid no larger than max(w, h).
+ * 16 cells per wavelength when the budget allows, else down to 10.
  */
 export function presetWifi(w: number, h: number): Scene {
-  const x0 = 0.08 * w;
-  const y0 = 0.08 * h;
-  const x1 = 0.92 * w;
-  const y1 = 0.92 * h;
-  const tC = Math.max(4, Math.round(0.016 * w));
-  const tD = Math.max(2, Math.round(0.008 * w));
-  const shapes: Shape[] = [
-    wallBand(x0, y0, x1 - x0, tC, true),
-    wallBand(x0, y1 - tC, 0.4 * w - x0, tC, true),
-    wallBand(0.5 * w, y1 - tC, x1 - 0.5 * w, tC, true),
-    wallBand(x0, y0, tC, y1 - y0, true),
-    wallBand(x1 - tC, y0, tC, y1 - y0, true),
-    wallBand(0.42 * w, y0, tC, 0.34 * h, true),
-    wallBand(0.42 * w, 0.52 * h, tC, y1 - 0.52 * h, true),
-    wallBand(x0, 0.5 * h, 0.28 * w, tD, false),
-    wallBand(0.48 * w, 0.5 * h, 0.2 * w, tD, false),
-    wallBand(0.76 * w, 0.5 * h, x1 - 0.76 * w, tD, false),
-    wallBand(0.7 * w, y0, tD, 0.3 * h, false),
-  ];
-  return {
-    version: 1,
-    grid: { width: w, height: h },
-    shapes,
-    sources: [{ kind: 'sine', x: 0.62 * w, y: 0.3 * h, amplitude: 1.2 }],
-    params: baseParams('wifi', {
-      cellsPerLambda: WIFI_CELLS_PER_LAMBDA,
-      epsR: DRYWALL.epsR,
-      view: 'energy',
-    }),
-  };
+  return sceneFromApartment(examplePlan, Math.max(w, h));
 }
 
 /**
@@ -473,7 +449,7 @@ export const PRESETS: { id: string; label: string; blurb: string; build: (w: num
   {
     id: 'wifi',
     label: 'wi-fi',
-    blurb: '2.4 GHz router. dark rooms are dead zones. 16 cells = 12.5 cm.',
+    blurb: '2.4 GHz router on a two-bedroom plan. yellow is strong.',
     build: presetWifi,
   },
   {

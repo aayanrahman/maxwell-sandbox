@@ -247,7 +247,7 @@ Presets (`presetById`): `wifi`, `text`, `double-slit`, `phased-array`, `microstr
 
 ## Render
 
-`renderShader` draws one oversized triangle. It reads `ez` and `material` as read-only storage buffers (WebGPU) and writes the colormap above. Gain is inside `1 - exp(-|Ez| * gain)` so a bright source and a weak fringe both survive. The WebGL2 path samples the same fields as textures (`src/sim/glshaders.ts`) and uses the same phosphor, trail, and heatmap.
+`renderShader` draws one oversized triangle. It reads `ez`, the running average of `Ez²`, and `material`. The heat view is that average in dB, stretched between a low and a high percentile, through inferno or turbo. Signed Ez uses a diverging map and saturates at a high percentile of `|Ez|`. Walls replace the field with a flat colour per material kind (1 metal, 3 drywall, 4 concrete, 5 glass, 6 wood). Kinds 3–6 are dielectrics: `caCb` reads εr and σ the same way it does for kind 2. The WebGL2 path samples the same fields as textures (`src/sim/glshaders.ts`) and uses the same maps.
 
 ## Files
 

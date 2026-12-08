@@ -4,7 +4,7 @@ import { buildPmlTables } from './pml';
 import { persistShader, renderShader, shaderSource } from './shaders';
 import { WebGPUUnavailableError, type GridConfig, type MaxwellBackend, type RenderView, type SourceSpec } from './types';
 
-const PARAM_BYTES = 48;
+const PARAM_BYTES = 64;
 const SOURCE_STRIDE = 48;
 
 /**
@@ -28,7 +28,7 @@ export class WebGPUBackend implements MaxwellBackend {
   private readonly canvas: HTMLCanvasElement;
   private readonly material: Uint32Array;
   private nSources = 0;
-  private view: RenderView = { mode: 'ez', gain: 1.35, showMaterials: true };
+  private view: RenderView = { mode: 'ez', gain: 1, showMaterials: true, cmap: 2, lo: -32, hi: 0.25 };
   private configured = false;
   private disposed = false;
 
@@ -460,7 +460,7 @@ export class WebGPUBackend implements MaxwellBackend {
           view: this.context.getCurrentTexture().createView(),
           loadOp: 'clear',
           storeOp: 'store',
-          clearValue: { r: 0.012, g: 0.02, b: 0.014, a: 1 },
+          clearValue: { r: 0.055, g: 0.05, b: 0.047, a: 1 },
         },
       ],
     });
@@ -500,7 +500,7 @@ export class WebGPUBackend implements MaxwellBackend {
           view: this.shotTex.createView(),
           loadOp: 'clear',
           storeOp: 'store',
-          clearValue: { r: 0.012, g: 0.02, b: 0.014, a: 1 },
+          clearValue: { r: 0.055, g: 0.05, b: 0.047, a: 1 },
         },
       ],
     });
@@ -544,6 +544,24 @@ export class WebGPUBackend implements MaxwellBackend {
     });
     const enc = this.device.createCommandEncoder();
     enc.copyBufferToBuffer(this.ezBuf, 0, staging, 0, size);
+    this.device.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const out = new Float32Array(size / 4);
+    out.set(new Float32Array(staging.getMappedRange()));
+    staging.unmap();
+    staging.destroy();
+    return out;
+  }
+
+  async readEnergy(): Promise<Float32Array> {
+    if (this.disposed) throw new Error('device disposed');
+    const size = this.persistBuf.size;
+    const staging = this.device.createBuffer({
+      size,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const enc = this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(this.persistBuf, 0, staging, 0, size);
     this.device.queue.submit([enc.finish()]);
     await staging.mapAsync(GPUMapMode.READ);
     const out = new Float32Array(size / 4);
@@ -598,6 +616,9 @@ export class WebGPUBackend implements MaxwellBackend {
     this.paramU[9] = this.view.showMaterials ? 1 : 0;
     // Heatmap keeps a long average. The trace view decays faster so the wave leaves a short trail.
     this.paramF[10] = this.view.mode === 'energy' ? 0.992 : 0.95;
+    this.paramU[11] = this.view.cmap ?? (this.view.mode === 'energy' ? 0 : 2);
+    this.paramF[12] = this.view.lo ?? -32;
+    this.paramF[13] = this.view.hi ?? (this.view.mode === 'energy' ? -6 : 0.25);
     this.device.queue.writeBuffer(this.paramBuf, 0, this.paramData);
   }
 }
