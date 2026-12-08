@@ -1,3 +1,4 @@
+import { parseApartment, parseFit } from './plan';
 import type { Scene, SceneSource, Shape } from './scene';
 
 /**
@@ -46,9 +47,22 @@ export function parseScene(value: unknown): Scene {
       steerDeg: clamp(num(params.steerDeg) || 0, -80, 80),
       preset: typeof params.preset === 'string' ? params.preset : 'custom',
       simTime: Math.max(0, num(params.simTime) || 0),
-      gain: clamp(num(params.gain) || 1.35, 0.05, 20),
+      gain: clamp(num(params.gain) || 2.6, 0.05, 20),
+      ...(typeof params.text === 'string' ? { text: cleanText(params.text) } : {}),
     },
+    ...(raw.apartment ? { apartment: parseApartment(raw.apartment) } : {}),
+    ...(raw.apartmentFit ? { apartmentFit: parseFit(raw.apartmentFit) } : {}),
   };
+}
+
+/** Keep the diffracted name inside the hash. The stencil is rebuilt from shapes. */
+function cleanText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9 -]/g, '')
+    .replace(/ {2,}/g, ' ')
+    .replace(/^ /, '')
+    .slice(0, 18);
 }
 
 function parseShape(value: unknown): Shape | null {
@@ -65,6 +79,7 @@ function parseShape(value: unknown): Shape | null {
   };
   if (typeof s.epsR === 'number') shape.epsR = s.epsR;
   if (typeof s.sigma === 'number') shape.sigma = s.sigma;
+  if (typeof s.matKind === 'number') shape.matKind = s.matKind;
   if (typeof s.bits === 'string' && s.bits.length < 400_000) shape.bits = s.bits;
   if (typeof s.w === 'number') shape.w = s.w;
   if (typeof s.h === 'number') shape.h = s.h;

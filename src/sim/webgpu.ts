@@ -4,7 +4,7 @@ import { buildPmlTables } from './pml';
 import { persistShader, renderShader, shaderSource } from './shaders';
 import { WebGPUUnavailableError, type GridConfig, type MaxwellBackend, type RenderView, type SourceSpec } from './types';
 
-const PARAM_BYTES = 48;
+const PARAM_BYTES = 64;
 const SOURCE_STRIDE = 48;
 
 /**
@@ -18,6 +18,8 @@ export class WebGPUBackend implements MaxwellBackend {
   readonly dx = DX;
   readonly dt = DT;
   readonly courant = COURANT;
+  /** Adapter string, filled in after create. Empty if the browser hid it. */
+  deviceName = '';
   time = 0;
 
   private readonly device: GPUDevice;
@@ -26,7 +28,7 @@ export class WebGPUBackend implements MaxwellBackend {
   private readonly canvas: HTMLCanvasElement;
   private readonly material: Uint32Array;
   private nSources = 0;
-  private view: RenderView = { mode: 'ez', gain: 1.35, showMaterials: true };
+  private view: RenderView = { mode: 'ez', gain: 1, showMaterials: true, cmap: 2, lo: -32, hi: 0.25 };
   private configured = false;
   private disposed = false;
 
@@ -46,6 +48,8 @@ export class WebGPUBackend implements MaxwellBackend {
 
   private readonly hPipeline: GPUComputePipeline;
   private readonly ePipeline: GPUComputePipeline;
+  private readonly revHPipeline: GPUComputePipeline;
+  private readonly revEPipeline: GPUComputePipeline;
   private readonly pPipeline: GPUComputePipeline;
   private readonly renderPipeline: GPURenderPipeline;
   private readonly bg0: GPUBindGroup;
@@ -56,6 +60,9 @@ export class WebGPUBackend implements MaxwellBackend {
   private readonly bgRender: GPUBindGroup;
   private readonly wgx: number;
   private readonly wgy: number;
+  private shotTex: GPUTexture | null = null;
+  private shotW = 0;
+  private shotH = 0;
 
   private constructor(
     device: GPUDevice,
@@ -66,6 +73,8 @@ export class WebGPUBackend implements MaxwellBackend {
     pipelines: {
       h: GPUComputePipeline;
       e: GPUComputePipeline;
+      revH: GPUComputePipeline;
+      revE: GPUComputePipeline;
       p: GPUComputePipeline;
       render: GPURenderPipeline;
       bg0: GPUBindGroup;
@@ -107,6 +116,8 @@ export class WebGPUBackend implements MaxwellBackend {
     this.persistBuf = buffers.persist;
     this.hPipeline = pipelines.h;
     this.ePipeline = pipelines.e;
+    this.revHPipeline = pipelines.revH;
+    this.revEPipeline = pipelines.revE;
     this.pPipeline = pipelines.p;
     this.renderPipeline = pipelines.render;
     this.bg0 = pipelines.bg0;
@@ -124,7 +135,12 @@ export class WebGPUBackend implements MaxwellBackend {
 
   static async create(canvas: HTMLCanvasElement, grid: GridConfig): Promise<WebGPUBackend> {
     if (!navigator.gpu) throw new WebGPUUnavailableError('This browser has no WebGPU API.');
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    // A cold GPU process can answer the first requestAdapter with null.
+    let adapter: GPUAdapter | null = null;
+    for (let attempt = 0; attempt < 8 && !adapter; attempt++) {
+      adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter && attempt < 7) await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+    }
     if (!adapter) throw new WebGPUUnavailableError('No WebGPU adapter is available.');
     const device = await adapter.requestDevice();
     const context = canvas.getContext('webgpu');
@@ -262,6 +278,16 @@ export class WebGPUBackend implements MaxwellBackend {
       layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupEmpty, groupE] }),
       compute: { module, entryPoint: 'update_e' },
     });
+    const revHPipeline = await device.createComputePipelineAsync({
+      label: 'reverse-h',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupH] }),
+      compute: { module, entryPoint: 'reverse_h' },
+    });
+    const revEPipeline = await device.createComputePipelineAsync({
+      label: 'reverse-e',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupEmpty, groupE] }),
+      compute: { module, entryPoint: 'reverse_e' },
+    });
     const pPipeline = await device.createComputePipelineAsync({
       label: 'persist',
       layout: device.createPipelineLayout({ bindGroupLayouts: [groupP] }),
@@ -275,15 +301,31 @@ export class WebGPUBackend implements MaxwellBackend {
       primitive: { topology: 'triangle-list' },
     });
 
-    return new WebGPUBackend(
+    const backend = new WebGPUBackend(
       device,
       context,
       format,
       canvas,
       grid,
-      { h: hPipeline, e: ePipeline, p: pPipeline, render: renderPipeline, bg0, bgH, bgEmpty, bgE, bgP, bgRender },
+      {
+        h: hPipeline,
+        e: ePipeline,
+        revH: revHPipeline,
+        revE: revEPipeline,
+        p: pPipeline,
+        render: renderPipeline,
+        bg0,
+        bgH,
+        bgEmpty,
+        bgE,
+        bgP,
+        bgRender,
+      },
       { param: paramBuf, pml: pmlBuf, ez: ezBuf, hx: hxBuf, hy: hyBuf, psiH: psiHBuf, psiE: psiEBuf, mat: matBuf, src: srcBuf, persist: persistBuf },
     );
+    const info = adapter.info;
+    backend.deviceName = [info?.vendor, info?.architecture, info?.device].filter(Boolean).join(' ');
+    return backend;
   }
 
   resize() {
@@ -361,6 +403,39 @@ export class WebGPUBackend implements MaxwellBackend {
     }
   }
 
+  /**
+   * Backward leapfrog. Subtract the source at the current time, invert E, invert H.
+   * Exact while the wave is in lossless air, glass, or metal. The CPML is not undone.
+   */
+  stepBackward(n: number) {
+    if (this.disposed || n <= 0) return;
+    for (let i = 0; i < n; i++) {
+      if (this.time < this.dt * 0.5) {
+        this.time = 0;
+        return;
+      }
+      this.writeParams();
+      const enc = this.device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(this.revEPipeline);
+      pass.setBindGroup(0, this.bg0);
+      pass.setBindGroup(1, this.bgEmpty);
+      pass.setBindGroup(2, this.bgE);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.setPipeline(this.revHPipeline);
+      pass.setBindGroup(0, this.bg0);
+      pass.setBindGroup(1, this.bgH);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.setPipeline(this.pPipeline);
+      pass.setBindGroup(0, this.bgP);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.end();
+      this.device.queue.submit([enc.finish()]);
+      this.time -= this.dt;
+      if (this.time < this.dt * 0.5) this.time = 0;
+    }
+  }
+
   resetFields() {
     const enc = this.device.createCommandEncoder();
     enc.clearBuffer(this.ezBuf);
@@ -385,7 +460,7 @@ export class WebGPUBackend implements MaxwellBackend {
           view: this.context.getCurrentTexture().createView(),
           loadOp: 'clear',
           storeOp: 'store',
-          clearValue: { r: 0.012, g: 0.02, b: 0.014, a: 1 },
+          clearValue: { r: 0.055, g: 0.05, b: 0.047, a: 1 },
         },
       ],
     });
@@ -394,6 +469,71 @@ export class WebGPUBackend implements MaxwellBackend {
     pass.draw(3);
     pass.end();
     this.device.queue.submit([enc.finish()]);
+  }
+
+  /**
+   * Draw the same colormap into an offscreen texture and read RGBA bytes.
+   * Used by `?capture=1`. A SwiftShader swapchain can destroy the device on
+   * submit, so the recorder never presents; this path only uses a texture.
+   */
+  async readFrame(): Promise<Uint8Array> {
+    if (this.disposed) throw new Error('device disposed');
+    // CSS pixels, matching a HUD screenshot taken at deviceScaleFactor 1.
+    const w = Math.max(2, Math.floor(this.canvas.clientWidth) || this.canvas.width || 2);
+    const h = Math.max(2, Math.floor(this.canvas.clientHeight) || this.canvas.height || 2);
+    if (!this.shotTex || this.shotW !== w || this.shotH !== h) {
+      this.shotTex?.destroy();
+      this.shotTex = this.device.createTexture({
+        label: 'capture',
+        size: [w, h],
+        format: this.format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      this.shotW = w;
+      this.shotH = h;
+    }
+    this.writeParams();
+    const enc = this.device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.shotTex.createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0.055, g: 0.05, b: 0.047, a: 1 },
+        },
+      ],
+    });
+    pass.setPipeline(this.renderPipeline);
+    pass.setBindGroup(0, this.bgRender);
+    pass.draw(3);
+    pass.end();
+    const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+    const staging = this.device.createBuffer({
+      size: bytesPerRow * h,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    enc.copyTextureToBuffer({ texture: this.shotTex }, { buffer: staging, bytesPerRow }, { width: w, height: h });
+    this.device.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const src = new Uint8Array(staging.getMappedRange());
+    document.body.dataset.shot = `${w}x${h}`;
+    const out = new Uint8Array(w * h * 4);
+    const bgra = this.format.startsWith('bgra');
+    for (let y = 0; y < h; y++) {
+      const row = src.subarray(y * bytesPerRow, y * bytesPerRow + w * 4);
+      out.set(row, y * w * 4);
+    }
+    if (bgra) {
+      for (let i = 0; i < out.length; i += 4) {
+        const b = out[i];
+        out[i] = out[i + 2];
+        out[i + 2] = b;
+      }
+    }
+    staging.unmap();
+    staging.destroy();
+    return out;
   }
 
   async readEz(): Promise<Float32Array> {
@@ -413,9 +553,28 @@ export class WebGPUBackend implements MaxwellBackend {
     return out;
   }
 
+  async readEnergy(): Promise<Float32Array> {
+    if (this.disposed) throw new Error('device disposed');
+    const size = this.persistBuf.size;
+    const staging = this.device.createBuffer({
+      size,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const enc = this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(this.persistBuf, 0, staging, 0, size);
+    this.device.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const out = new Float32Array(size / 4);
+    out.set(new Float32Array(staging.getMappedRange()));
+    staging.unmap();
+    staging.destroy();
+    return out;
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.shotTex?.destroy();
     for (const buf of [
       this.paramBuf,
       this.pmlBuf,
@@ -457,6 +616,9 @@ export class WebGPUBackend implements MaxwellBackend {
     this.paramU[9] = this.view.showMaterials ? 1 : 0;
     // Heatmap keeps a long average. The trace view decays faster so the wave leaves a short trail.
     this.paramF[10] = this.view.mode === 'energy' ? 0.992 : 0.95;
+    this.paramU[11] = this.view.cmap ?? (this.view.mode === 'energy' ? 0 : 2);
+    this.paramF[12] = this.view.lo ?? -32;
+    this.paramF[13] = this.view.hi ?? (this.view.mode === 'energy' ? -6 : 0.25);
     this.device.queue.writeBuffer(this.paramBuf, 0, this.paramData);
   }
 }

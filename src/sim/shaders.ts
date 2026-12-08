@@ -1,3 +1,4 @@
+import { WGSL_CMAP } from '../colormap';
 import { LINE_HIT, WORKGROUP } from './constants';
 
 /**
@@ -79,7 +80,7 @@ fn ca_cb(word: u32) -> vec2f {
     return vec2f(0.0, 0.0);
   }
   var eps = 1.0;
-  if (kind == 2u) {
+  if (kind >= 2u) {
     let milli = (word >> 8u) & 0xFFFFu;
     eps = max(f32(milli) / 1000.0, 1.0);
   }
@@ -197,6 +198,72 @@ fn update_e(@builtin(global_invocation_id) gid: vec3u) {
   }
   ez[id] = value;
 }
+
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn reverse_h(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= params.width || y >= params.height) {
+    return;
+  }
+  let id = at(x, y);
+  // Sign-flipped curl. ψ is not updated: outside the CPML it is already 0,
+  // and inside the absorber the step is not the true inverse.
+  if (y + 1u < params.height) {
+    let face = pml_face_y(y);
+    let d_ez = ez_ro[at(x, y + 1u)] - ez_ro[id];
+    hx[id] = hx[id] + params.db * (d_ez * face.z);
+  }
+  if (x + 1u < params.width) {
+    let face = pml_face_x(x);
+    let d_ez = ez_ro[at(x + 1u, y)] - ez_ro[id];
+    hy[id] = hy[id] - params.db * (d_ez * face.z);
+  }
+}
+
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn reverse_e(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= params.width || y >= params.height) {
+    return;
+  }
+  let id = at(x, y);
+  let border = x == 0u || y == 0u || x + 1u == params.width || y + 1u == params.height;
+  var value = 0.0;
+  if (!border) {
+    let word = material[id];
+    let kind = word & 0xFFu;
+    var current = ez[id];
+    if (kind != 1u) {
+      let fx = f32(x);
+      let fy = f32(y);
+      for (var s = 0u; s < params.n_sources; s = s + 1u) {
+        let src = sources[s];
+        let wave = waveform(src, params.time);
+        if (src.kind == 2u) {
+          if (dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT}) {
+            current = current - src.amp * wave;
+          }
+        } else {
+          if (i32(x) == nearest_cell(src.x) && i32(y) == nearest_cell(src.y)) {
+            current = current - src.amp * wave;
+          }
+        }
+      }
+      let coeff = ca_cb(word);
+      let node_x = pml_node_x(x);
+      let node_y = pml_node_y(y);
+      let d_hy = hy_ro[id] - hy_ro[at(x - 1u, y)];
+      let d_hx = hx_ro[id] - hx_ro[at(x, y - 1u)];
+      let curl = d_hy * node_x.z - d_hx * node_y.z;
+      if (coeff.x > 1e-5) {
+        value = (current - coeff.y * curl) / coeff.x;
+      }
+    }
+  }
+  ez[id] = value;
+}
 `;
 
 /** Fullscreen colormap. Reads Ez and materials as read-only storage (fragment stage). */
@@ -213,7 +280,9 @@ struct Params {
   view_mode: u32,
   show_mat: u32,
   persist_keep: f32,
-  pad1: u32,
+  cmap: u32,
+  lo: f32,
+  hi: f32,
 }
 
 @group(0) @binding(0) var<storage, read> params: Params;
@@ -273,9 +342,15 @@ fn sample_persist(x: i32, y: i32) -> f32 {
   return persist[at(u32(xx), u32(yy))];
 }
 
-fn phosphor(hot: f32) -> vec3f {
-  let core = hot * hot;
-  return vec3f(0.04 * hot + 0.25 * core, 0.62 * hot + 0.9 * core, 0.1 * hot + 0.28 * core);
+${WGSL_CMAP}
+
+fn wall_rgb(kind: u32) -> vec3f {
+  if (kind == 1u) { return vec3f(0.62, 0.64, 0.66); }
+  if (kind == 3u) { return vec3f(0.90, 0.88, 0.84); }
+  if (kind == 4u) { return vec3f(0.42, 0.40, 0.38); }
+  if (kind == 5u) { return vec3f(0.73, 0.79, 0.83); }
+  if (kind == 6u) { return vec3f(0.67, 0.52, 0.38); }
+  return vec3f(0.78, 0.82, 0.86);
 }
 
 fn is_edge(x: i32, y: i32, kind: u32) -> f32 {
@@ -297,33 +372,28 @@ fn fs(in: VsOut) -> @location(0) vec4f {
   let word = sample_mat(x, y);
   let kind = word & 0xFFu;
   let trail = sample_persist(x, y);
-  let amp = abs(e) * params.gain;
 
-  var hot: f32;
+  var color: vec3f;
   if (params.view_mode == 1u) {
-    // Running |Ez|^2. Dark cells are the dead zones.
-    hot = 1.0 - exp(-trail * params.gain * 18.0);
-  } else {
-    hot = 1.0 - exp(-(amp + trail * params.gain * 4.0));
-  }
-
-  var color = phosphor(hot);
-
-  if (params.show_mat != 0u && kind == 1u) {
-    let edge = is_edge(x, y, 1u);
-    color = vec3f(0.02, 0.16, 0.05) + vec3f(0.25, 0.85, 0.35) * edge;
-  } else if (params.show_mat != 0u && kind == 2u) {
-    let sig = f32((word >> 24u) & 0xFFu) / 200.0;
-    if (sig > 0.0) {
-      let edge = is_edge(x, y, 2u);
-      let ink = vec3f(0.015, 0.09 + sig * 0.25, 0.03) + vec3f(0.12, 0.45, 0.16) * edge;
-      color = mix(color, ink, 0.72);
+    // Time-averaged |Ez|² in dB, stretched across a percentile window.
+    let db = log(max(trail, 1e-20)) * 4.342944819;
+    let span = max(params.hi - params.lo, 1e-3);
+    let t = clamp((db - params.lo) / span, 0.0, 1.0);
+    if (params.cmap == 1u) {
+      color = cmap_turbo(t);
+    } else {
+      color = cmap_inferno(t);
     }
+  } else {
+    let t = clamp(0.5 + 0.5 * e / max(params.hi, 1e-4), 0.0, 1.0);
+    color = cmap_coolwarm(t);
   }
 
-  let scan = select(0.86, 1.0, (u32(y) & 1u) == 1u);
-  let grain = fract(sin(f32(x) * 12.9898 + f32(y) * 78.233 + params.time * 0.15) * 43758.5453);
-  color = color * scan + vec3f(0.0, (grain - 0.5) * 0.035, 0.0);
+  if (params.show_mat != 0u && kind != 0u) {
+    let base = wall_rgb(kind);
+    let edge = is_edge(x, y, kind);
+    color = mix(base, base * 0.42 + vec3f(0.07), edge);
+  }
   return vec4f(color, 1.0);
 }
 `;

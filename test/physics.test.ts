@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decodeScene, encodeScene } from '../src/codec';
-import { presetDoubleSlit, rasterize } from '../src/scene';
+import { glyphRows } from '../src/glyph';
+import { pmlFor, presetDoubleSlit, presetText, presetWifi, rasterize, sourcesFromScene } from '../src/scene';
 import { CpuSim, measureDielectricSpeed, measurePulseSpeed, measureReflection } from '../src/sim/cpu';
 import {
   COURANT,
@@ -102,5 +103,156 @@ describe('scene codec', () => {
     expect(mat.includes(pec)).toBe(true);
     expect(mat.includes(glass)).toBe(true);
     expect(mat.includes(0)).toBe(true);
+  });
+
+  it('round-trips the wi-fi plan, including lossy walls', async () => {
+    const scene = presetWifi(256, 256);
+    const back = await decodeScene(await encodeScene(scene));
+    expect(back.params.preset).toBe('wifi');
+    expect(back.params.view).toBe('energy');
+    expect(back.params.cellsPerLambda).toBe(scene.params.cellsPerLambda);
+    expect(back.shapes.map((s) => s.sigma)).toEqual(scene.shapes.map((s) => s.sigma));
+    expect(back.sources).toEqual(scene.sources);
+    const mat = rasterize(back);
+    expect(mat.some((w) => (w >> 24) > 0)).toBe(true);
+  });
+
+  it('round-trips a typed name through the share hash', async () => {
+    const scene = presetText(256, 256, 'Ada Lovelace!');
+    expect(scene.params.text).toBe('ada lovelace');
+    expect(scene.params.preset).toBe('text');
+    const payload = await encodeScene(scene);
+    const back = await decodeScene(payload);
+    expect(back.params.text).toBe('ada lovelace');
+    expect(back.params.preset).toBe('text');
+    expect(rasterize(back)).toEqual(rasterize(scene));
+
+    const spaced = presetText(256, 256, 'max well');
+    const spacedBack = await decodeScene(await encodeScene(spaced));
+    expect(spacedBack.params.text).toBe('max well');
+    expect(rasterize(spacedBack)).toEqual(rasterize(spaced));
+  });
+});
+
+describe('type to diffract', () => {
+  it('draws the name as metal letters under a plane wave', () => {
+    const scene = presetText(256, 256, 'io');
+    expect(scene.shapes.length).toBeGreaterThan(0);
+    expect(scene.shapes.every((s) => s.material === 'pec')).toBe(true);
+    expect(scene.sources[0].kind).toBe('line');
+    expect(scene.sources[0].y).toBe(scene.sources[0].y2);
+    const top = Math.min(...scene.shapes.map((s) => s.y));
+    expect(scene.sources[0].y).toBeLessThan(top);
+    expect(scene.params.text).toBe('io');
+
+    const mat = rasterize(scene);
+    const pec = packMaterial(MAT_PEC);
+    let pecCount = 0;
+    for (const v of mat) if (v === pec) pecCount++;
+    expect(pecCount).toBeGreaterThan(20);
+    expect(mat[0]).toBe(0);
+
+    const a = rasterize(presetText(256, 256, 'a'));
+    const b = rasterize(presetText(256, 256, 'b'));
+    expect(a.some((v, i) => v !== b[i])).toBe(true);
+    expect(presetText(128, 128).params.text).toBe('maxwell');
+    expect(presetText(128, 128, '!!!').params.text).toBe('maxwell');
+    expect(presetText(128, 128, '', true).params.text).toBe('');
+    expect(presetText(128, 128, '', true).shapes).toEqual([]);
+  });
+
+  it('keeps the counter of o open so the letter is a ring', () => {
+    const o = glyphRows('o');
+    expect(o).toBeTruthy();
+    expect(o![0][2]).toBe('#');
+    expect(o![3][2]).toBe('.');
+    expect(o![3][0]).toBe('#');
+  });
+
+  it('scatters the plane wave off a letter', () => {
+    const w = 96;
+    const h = 96;
+    const run = (raw: string, allowEmpty = false) => {
+      const scene = presetText(w, h, raw, allowEmpty);
+      const sim = new CpuSim(w, h, { pml: pmlFor(w) });
+      sim.material.set(rasterize(scene));
+      sim.sources = sourcesFromScene(scene);
+      sim.step(220);
+      return { scene, ez: sim.ez };
+    };
+    const letter = run('i');
+    const bare = run('', true);
+    const bottom = Math.max(...letter.scene.shapes.map((s) => s.y + (s.h ?? 0)));
+    const y0 = Math.ceil(bottom + 2);
+    const pml = pmlFor(w);
+    let diff = 0;
+    let incident = 0;
+    for (let y = y0; y < h - pml; y++) {
+      for (let x = pml; x < w - pml; x++) {
+        const d = letter.ez[y * w + x] - bare.ez[y * w + x];
+        diff += d * d;
+        incident += bare.ez[y * w + x] ** 2;
+      }
+    }
+    expect(incident).toBeGreaterThan(1e-3);
+    expect(diff).toBeGreaterThan(incident * 0.02);
+  });
+});
+
+describe('time reversal', () => {
+  it('puts a lossless run back on the earlier fields', () => {
+    const w = 192;
+    const h = 96;
+    const sim = new CpuSim(w, h, { pml: 8 });
+    const pec = packMaterial(MAT_PEC);
+    const glass = packMaterial(MAT_DIELECTRIC, 4, 0);
+    for (let j = 36; j < 60; j++) {
+      for (let i = 64; i < 74; i++) sim.material[sim.idx(i, j)] = glass;
+      for (let i = 78; i < 86; i++) sim.material[sim.idx(i, j)] = pec;
+    }
+    sim.sources = [
+      { id: 1, kind: 0, x: 52, y: 48, x2: 52, y2: 48, amplitude: 0.4, omega: 0.25, phase: 0.3, t0: 0, tau: 6 },
+      { id: 2, kind: 1, x: 56, y: 42, x2: 56, y2: 42, amplitude: 1, omega: 0, phase: 0, t0: 8, tau: 4 },
+      { id: 3, kind: 2, x: 48, y: 40, x2: 48, y2: 56, amplitude: 0.03, omega: 0.2, phase: 0.1, t0: 0, tau: 4 },
+    ];
+    sim.step(24);
+    const ez = Float32Array.from(sim.ez);
+    const hx = Float32Array.from(sim.hx);
+    const hy = Float32Array.from(sim.hy);
+    const psiE = Float32Array.from(sim.psiE);
+    const psiH = Float32Array.from(sim.psiH);
+    const t = sim.time;
+    expect(ez.some((v) => Math.abs(v) > 0.02)).toBe(true);
+    sim.step(16);
+    sim.stepBackward(16);
+    expect(sim.time).toBeCloseTo(t, 6);
+    let err = 0;
+    for (let i = 0; i < ez.length; i++) {
+      err = Math.max(err, Math.abs(sim.ez[i] - ez[i]), Math.abs(sim.hx[i] - hx[i]), Math.abs(sim.hy[i] - hy[i]));
+    }
+    expect(err).toBeLessThan(2e-4);
+    // ψ inside the CPML is not reversed. The lossless interior must match.
+    const pml = 8;
+    let psiErr = 0;
+    for (let j = pml; j < h - pml; j++) {
+      for (let i = pml; i < w - pml; i++) {
+        const id = (j * w + i) * 2;
+        psiErr = Math.max(
+          psiErr,
+          Math.abs(sim.psiE[id] - psiE[id]),
+          Math.abs(sim.psiE[id + 1] - psiE[id + 1]),
+          Math.abs(sim.psiH[id] - psiH[id]),
+          Math.abs(sim.psiH[id + 1] - psiH[id + 1]),
+        );
+      }
+    }
+    expect(psiErr).toBeLessThan(1e-10);
+  });
+
+  it('stays at t = 0 when rewound from the start', () => {
+    const sim = new CpuSim(32, 32, { pml: 6 });
+    sim.stepBackward(4);
+    expect(sim.time).toBe(0);
+    expect(sim.ez.every((v) => v === 0)).toBe(true);
   });
 });

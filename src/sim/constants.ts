@@ -43,7 +43,7 @@ export const LINE_HIT = 0.71;
 
 export const DEFAULT_CELLS_PER_LAMBDA = 32;
 export const DEFAULT_STEPS_PER_FRAME = 4;
-export const DEFAULT_GAIN = 1.35;
+export const DEFAULT_GAIN = 2.6;
 export const DEFAULT_EPS = 4;
 
 /** ω such that the vacuum wavelength is `cellsPerLambda` cells. */
@@ -76,7 +76,8 @@ export function unpackMaterial(word: number): { kind: number; epsR: number; sigm
   const kind = word & 0xff;
   const milli = (word >>> 8) & 0xffff;
   const sigma = ((word >>> 24) & 0xff) / 200;
-  if (kind !== MAT_DIELECTRIC) return { kind, epsR: 1, sigma: 0 };
+  // kind 2 is the slider dielectric. 3–6 are apartment walls. All of them carry εr and σ.
+  if (kind === MAT_AIR || kind === MAT_PEC) return { kind, epsR: 1, sigma: 0 };
   return { kind, epsR: Math.max(1, milli / 1000), sigma };
 }
 
@@ -104,11 +105,20 @@ export function metresPerCell(): number {
   return WIFI_LAMBDA_M / WIFI_CELLS_PER_LAMBDA;
 }
 
-/** Width of a square plan that fills `cells` cells, in metres. 1024 cells is 8.0 m. */
+/**
+ * Width of a square plan that fills `cells` cells, in metres.
+ * 1024 → 8.0 m, 512 → 4.0 m, 256 → 2.0 m. Cell size does not change:
+ * 16 cells stay one 12.5 cm wavelength, so a phone grid is a smaller room.
+ */
 export function planMetres(cells: number): number {
   return cells * metresPerCell();
 }
 
-/** Drywall: εr 2.5, light loss. Concrete: εr 6.5, heavier loss. σ is the normalized conductivity. */
-export const DRYWALL = { epsR: 2.5, sigma: 0.02 };
-export const CONCRETE = { epsR: 6.5, sigma: 0.25 };
+/**
+ * Brush presets at 2.4 GHz and 16 cells per 12.5 cm (dx = 7.8125 mm).
+ * εr and the physical σ are ITU-R P.2040-1 (plasterboard, concrete).
+ * σ here is the normalized code value σ·dx·Z0. The apartment importer
+ * recomputes it when the cell size changes. See src/materials.ts.
+ */
+export const DRYWALL = { epsR: 2.94, sigma: 0.063 };
+export const CONCRETE = { epsR: 5.31, sigma: 0.195 };
