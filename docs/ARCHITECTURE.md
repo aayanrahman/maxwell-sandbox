@@ -152,6 +152,7 @@ interface MaxwellBackend {
   stampRect(x, y, w, h, word): void;
   setSources(sources: readonly SourceSpec[]): void;
   step(n: number): void;      // n leapfrog steps; default 4 per frame
+  stepBackward?(n: number): void; // optional. WebGPU inverts the leapfrog. Exact only in lossless cells, outside the CPML.
   resetFields(): void;
   render(view: RenderView): void;
   readEz(): Promise<Float32Array>;
@@ -211,7 +212,8 @@ Do not silently change the stencil. If a GLSL limit forces a simplification (for
     "steerDeg": 0,
     "preset": "double-slit",
     "simTime": 0,
-    "gain": 1.35
+    "gain": 1.35,
+    "text": "ada"
   }
 }
 ```
@@ -224,14 +226,17 @@ Deploy base: `BASE_PATH` in `vite.config.ts`, default `/` (Vercel and `npm run b
 
 Phased-array elements have `array: true`. Their phase is **not** stored as the source of truth; `sourcesFromScene` sets `phase = -k (y − y0) sin θ` with `k = 2π / cellsPerLambda` and `θ = steerDeg`. Positive θ steers toward +y, which is downward on screen. The slider range is ±60°.
 
-Presets (`presetById`): `double-slit`, `phased-array`, `microstrip`, `reflector`, `patch`. They are functions of the grid size, in cell coordinates, and they stay out of the outer PML.
+Presets (`presetById`): `wifi`, `text`, `double-slit`, `phased-array`, `microstrip`, `reflector`, `patch`. They are functions of the grid size, in cell coordinates, and they stay out of the outer PML.
+
+`params.text` is the name for the `text` preset. The shapes are the PEC stencil. Copy link stores both, so the hash reproduces the letters and the string in the input. `?preset=text&t=` builds the same scene when there is no `#s=` hash.
 
 ## Query string
 
 | Param | Effect |
 | --- | --- |
 | `?demo=1` | Scripted clip: solid wall, slits open, then the array steers −60° → +60°. Cancelled by any pointer press. |
-| `?preset=` | One of the preset ids, if there is no `#s=` hash. |
+| `?preset=` | One of the preset ids, if there is no `#s=` hash. `text` is the type-to-diffract wall. |
+| `?preset=text&t=` | Name drawn as metal letters. `t` is a–z, digits, space, hyphen. The hash wins when both are present. |
 | `?grid=` | Override the grid (rounded to a multiple of 16, minimum 128). |
 | `?view=energy` | Open in the \|E\| view. |
 | `?steer=` | Initial steer angle. |

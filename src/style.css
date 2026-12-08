@@ -162,6 +162,39 @@ select.preset { background: #050805; max-width: 42vw; }
   touch-action: pan-x;
 }
 
+.name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 6px;
+  color: var(--dim);
+  font-size: 12px;
+  touch-action: manipulation;
+}
+.name-wrap[hidden] { display: none !important; }
+.name-wrap input {
+  height: 30px;
+  width: min(46vw, 11rem);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: #050805;
+  padding: 0 8px;
+  font-size: 16px;
+  letter-spacing: 0.04em;
+  touch-action: manipulation;
+}
+.name-wrap input:focus {
+  outline: 1px solid var(--ink);
+  outline-offset: 1px;
+  border-color: var(--ink);
+}
+button.rewind[aria-pressed="true"] {
+  background: var(--ink);
+  color: #041004;
+  border-color: var(--ink);
+}
+
 button.copy {
   margin-left: auto;
   background: var(--ink);

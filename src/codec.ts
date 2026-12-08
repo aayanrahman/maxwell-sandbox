@@ -47,8 +47,19 @@ export function parseScene(value: unknown): Scene {
       preset: typeof params.preset === 'string' ? params.preset : 'custom',
       simTime: Math.max(0, num(params.simTime) || 0),
       gain: clamp(num(params.gain) || 1.35, 0.05, 20),
+      ...(typeof params.text === 'string' ? { text: cleanText(params.text) } : {}),
     },
   };
+}
+
+/** Keep the diffracted name inside the hash. The stencil is rebuilt from shapes. */
+function cleanText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9 -]/g, '')
+    .replace(/ {2,}/g, ' ')
+    .replace(/^ /, '')
+    .slice(0, 18);
 }
 
 function parseShape(value: unknown): Shape | null {

@@ -28,7 +28,7 @@ The stills below were taken in Chrome on SwiftShader (a software GPU) at 512², 
 
 ## Controls
 
-Everything is pointer-driven, so a finger works the same way a mouse does.
+The canvas is pointer-driven, so a finger works the same way a mouse does. The name box takes the keyboard, including the one on a phone.
 
 | Control | What it does |
 | --- | --- |
@@ -39,6 +39,8 @@ Everything is pointer-driven, so a finger works the same way a mouse does.
 | **steer** | Phased-array preset only. |
 | **trace / heat** | Trace is the live field with a phosphor trail. Heat is the running average of \|Ez\|². |
 | **pause, clear** | Clear zeros the fields. Geometry stays. |
+| **rewind** | Runs the leapfrog backward. Exact in lossless air, glass, and metal. The absorbing border does not give energy back. |
+| **name** | Text preset. The on-screen keyboard works. 16px type so a phone does not zoom the page. |
 | **copy link** | The scene is deflated into the URL hash. |
 
 The readout in the corner is frames per second, the grid size, and which solver is running (`webgpu` or `webgl2`). Laptops get 1024×1024 on WebGPU and 512×512 on WebGL2. A phone-sized window gets 512×512 on WebGPU and 256×256 on WebGL2. Drawing uses pointer events on the canvas, and the page does not scroll or pinch-zoom while that canvas has the gesture.
@@ -59,9 +61,30 @@ Stable links:
 | PCB bend | `?preset=pcb-bend` |
 | Parabolic reflector | `?preset=reflector` |
 | Patch | `?preset=patch` |
+| Type a name | `?preset=text&t=ada` |
 | Launch clip | `?demo=1` |
 
 A copied link is the same scene in the URL hash (`#s=…`). Add `&steer=30` to open the array mid-sweep.
+
+## Type a name
+
+`?preset=text&t=ada` draws the letters in metal and sends a plane wave down from the top. Just under the type, the shadow is the name. Further down, the edges throw waves that interfere, and that pattern belongs to the letters you typed.
+
+The letters are solid metal, not slits. This is a 2D grid, so a hole only survives downstream as the one-dimensional profile of its exit. A stroke aimed along the beam is a tunnel, and a tunnel narrower than half a wavelength is cut off, so the field never fills the letter. A metal letter blocks the beam. The shadow stays readable, and every edge still launches a wave.
+
+The face is a bold stencil. A hairline stroke is much thinner than the wave, and every letter then fringes the same way. A stroke near half a wavelength keeps the shadow and still diffracts.
+
+The typed string is part of the scene. Copy link deflates it into the hash with the letters, and opening that link fills the name box again. `t` is the same string when you want a link you can read.
+
+![ada](docs/media/text.png)
+
+`ada` after the wave has passed, from the CPU reference at 192². The same stencil is what `?preset=text&t=ada` loads.
+
+## Rewind
+
+Rewind inverts the leapfrog. It subtracts the sources at the current time, inverts the E update, then inverts the H update. In lossless air, glass, and metal that returns the wave to where it was, so a scattered field reconverges on the source.
+
+This is the backward update. It is not a stored recording of the frames. It is exact only while the wave is still in that lossless region. The convolutional PML does not run backward: energy that entered the absorbing border stays gone. Drywall and concrete carry loss, and rewind does not promise to undo that. The button reads forward while time is running backward.
 
 ## How the solver works
 

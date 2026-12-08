@@ -58,6 +58,12 @@ export interface MaxwellBackend {
   setSources(sources: readonly SourceSpec[]): void;
   /** Leapfrog `n` times: update H (and CPML), update E (and CPML), inject sources. */
   step(n: number): void;
+  /**
+   * Invert one leapfrog step. Exact in lossless cells (air, glass, PEC)
+   * outside the CPML. The absorber is not reversed. Optional: a backend
+   * without it simply has no rewind control.
+   */
+  stepBackward?(n: number): void;
   resetFields(): void;
   /** Match the drawing buffer to the canvas CSS size. */
   resize(): void;
