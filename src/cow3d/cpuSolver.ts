@@ -1,6 +1,7 @@
 import {
   FREQ_HZ,
   MAT_COW,
+  MAT_PEC,
   OMEGA,
   hUpdateCoeff,
   makePlaneWaveSpec,
@@ -8,12 +9,20 @@ import {
   type GridSpec,
   type PlaneWaveSpec,
 } from './constants';
-import { voxelizeCowScene, type VoxelizedScene } from './cowModel';
+import { loadSpotCowMesh, voxelizeTriMesh, type TriMesh, type VoxelizedMeshScene } from './mesh';
+
+export interface CpuFdtdOptions {
+  mesh?: TriMesh | null;
+  targetMatId?: number;
+  yawRad?: number;
+  includeGround?: boolean;
+}
 
 export class CpuCowFdtd {
   readonly spec: GridSpec;
   readonly wave: PlaneWaveSpec;
-  readonly scene: VoxelizedScene;
+  readonly scene: VoxelizedMeshScene;
+  readonly targetMatId: number;
 
   readonly ex: Float32Array;
   readonly ey: Float32Array;
@@ -21,19 +30,35 @@ export class CpuCowFdtd {
   readonly hx: Float32Array;
   readonly hy: Float32Array;
   readonly hz: Float32Array;
-  // Time-averaged |E| envelope for jet colormap & surface field magnitude
   readonly eMag: Float32Array;
 
   private readonly caTable: Float32Array;
   private readonly cbTable: Float32Array;
   private readonly db: number;
 
+  private readonly includeGround: boolean;
   stepCount = 0;
 
-  constructor(spec: GridSpec) {
+  constructor(spec: GridSpec, opts: CpuFdtdOptions = {}) {
     this.spec = spec;
     this.wave = makePlaneWaveSpec(spec);
-    this.scene = voxelizeCowScene(spec);
+    this.targetMatId = opts.targetMatId ?? MAT_COW;
+    const includeGround = opts.includeGround ?? true;
+    this.includeGround = includeGround;
+
+    if (opts.mesh === null) {
+      // Empty reference domain (incident field only, for scattered-field RCS extraction)
+      const n = spec.nx * spec.ny * spec.nz;
+      this.scene = {
+        material: new Uint8Array(n),
+        targetCellCount: 0,
+        groundCellCount: 0,
+        bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 },
+      };
+    } else {
+      const mesh = opts.mesh ?? loadSpotCowMesh(2.4);
+      this.scene = voxelizeTriMesh(mesh, spec, this.targetMatId, opts.yawRad ?? 0, includeGround);
+    }
 
     const n = spec.nx * spec.ny * spec.nz;
     this.ex = new Float32Array(n);
@@ -46,7 +71,7 @@ export class CpuCowFdtd {
 
     this.caTable = new Float32Array(4);
     this.cbTable = new Float32Array(4);
-    for (let id = 0; id < 3; id++) {
+    for (let id = 0; id < 4; id++) {
       const { ca, cb } = materialUpdateCoeffs(id, spec.dx, spec.dt);
       this.caTable[id] = ca;
       this.cbTable[id] = cb;
@@ -69,9 +94,9 @@ export class CpuCowFdtd {
     const { nx, ny, nz } = this.spec;
     const sp = this.wave.spongeCells;
     const dX = Math.min(i, nx - 1 - i);
-    const dYTop = ny - 1 - j;
+    const dY = this.includeGround ? ny - 1 - j : Math.min(j, ny - 1 - j);
     const dZ = Math.min(k, nz - 1 - k);
-    const d = Math.min(dX, Math.min(dYTop, dZ));
+    const d = Math.min(dX, Math.min(dY, dZ));
     if (d >= sp) return 1.0;
     const u = (sp - d) / sp;
     return 1.0 - 0.14 * u * u;
@@ -88,7 +113,6 @@ export class CpuCowFdtd {
     const envAlpha = 0.03;
 
     for (let s = 0; s < count; s++) {
-      // 1. Update H fields
       for (let k = 0; k < nz - 1; k++) {
         const kOff = k * strideZ;
         for (let j = 0; j < ny - 1; j++) {
@@ -96,22 +120,13 @@ export class CpuCowFdtd {
           for (let i = 0; i < nx - 1; i++) {
             const idx = jkOff + i;
             const damp = this.spongeDamping(i, j, k);
-            const dEz_dy = ez[idx + strideY] - ez[idx];
-            const dEy_dz = ey[idx + strideZ] - ey[idx];
-            hx[idx] = damp * (hx[idx] - db * (dEz_dy - dEy_dz));
-
-            const dEx_dz = ex[idx + strideZ] - ex[idx];
-            const dEz_dx = ez[idx + 1] - ez[idx];
-            hy[idx] = damp * (hy[idx] - db * (dEx_dz - dEz_dx));
-
-            const dEy_dx = ey[idx + 1] - ey[idx];
-            const dEx_dy = ex[idx + strideY] - ex[idx];
-            hz[idx] = damp * (hz[idx] - db * (dEy_dx - dEx_dy));
+            hx[idx] = damp * (hx[idx] - db * ((ez[idx + strideY] - ez[idx]) - (ey[idx + strideZ] - ey[idx])));
+            hy[idx] = damp * (hy[idx] - db * ((ex[idx + strideZ] - ex[idx]) - (ez[idx + 1] - ez[idx])));
+            hz[idx] = damp * (hz[idx] - db * ((ey[idx + 1] - ey[idx]) - (ex[idx + strideY] - ex[idx])));
           }
         }
       }
 
-      // 2. Update E fields
       for (let k = 1; k < nz - 1; k++) {
         const kOff = k * strideZ;
         for (let j = 1; j < ny - 1; j++) {
@@ -119,21 +134,19 @@ export class CpuCowFdtd {
           for (let i = 1; i < nx - 1; i++) {
             const idx = jkOff + i;
             const m = mat[idx];
+            if (m === MAT_PEC) {
+              ex[idx] = 0;
+              ey[idx] = 0;
+              ez[idx] = 0;
+              continue;
+            }
             const ca = caTable[m];
             const cb = cbTable[m];
             const damp = this.spongeDamping(i, j, k);
 
-            const dHz_dy = hz[idx] - hz[idx - strideY];
-            const dHy_dz = hy[idx] - hy[idx - strideZ];
-            const nxEx = damp * (ca * ex[idx] + cb * (dHz_dy - dHy_dz));
-
-            const dHx_dz = hx[idx] - hx[idx - strideZ];
-            const dHz_dx = hz[idx] - hz[idx - 1];
-            const nxEy = damp * (ca * ey[idx] + cb * (dHx_dz - dHz_dx));
-
-            const dHy_dx = hy[idx] - hy[idx - 1];
-            const dHx_dy = hx[idx] - hx[idx - strideY];
-            const nxEz = damp * (ca * ez[idx] + cb * (dHy_dx - dHx_dy));
+            const nxEx = damp * (ca * ex[idx] + cb * ((hz[idx] - hz[idx - strideY]) - (hy[idx] - hy[idx - strideZ])));
+            const nxEy = damp * (ca * ey[idx] + cb * ((hx[idx] - hx[idx - strideZ]) - (hz[idx] - hz[idx - 1])));
+            const nxEz = damp * (ca * ez[idx] + cb * ((hy[idx] - hy[idx - 1]) - (hx[idx] - hx[idx - strideY])));
 
             ex[idx] = nxEx;
             ey[idx] = nxEy;
@@ -145,7 +158,6 @@ export class CpuCowFdtd {
         }
       }
 
-      // 3. Inject vertically polarized plane wave at front of EM wind tunnel (i = srcX)
       const t = (this.stepCount + 0.5) * dt;
       const ramp = 1 - Math.exp(-((t / tau) * (t / tau)));
       const drive = amp * ramp * Math.sin(OMEGA * t);
@@ -165,9 +177,9 @@ export class CpuCowFdtd {
     const mat = this.scene.material;
     let totalE2 = 0;
     let maxE2 = 0;
-    let cowSum = 0;
-    let cowMax = 0;
-    let cowCount = 0;
+    let sum = 0;
+    let max = 0;
+    let count = 0;
     let finite = true;
 
     for (let i = 0; i < ex.length; i++) {
@@ -178,19 +190,19 @@ export class CpuCowFdtd {
       }
       totalE2 += e2;
       if (e2 > maxE2) maxE2 = e2;
-      if (mat[i] === MAT_COW) {
+      if (mat[i] === this.targetMatId) {
         const m = eMag[i];
-        cowSum += m;
-        if (m > cowMax) cowMax = m;
-        cowCount++;
+        sum += m;
+        if (m > max) max = m;
+        count++;
       }
     }
 
     return {
       totalE2,
       maxE: Math.sqrt(maxE2),
-      cowMeanEMag: cowCount > 0 ? cowSum / cowCount : 0,
-      cowMaxEMag: cowMax,
+      cowMeanEMag: count > 0 ? sum / count : 0,
+      cowMaxEMag: max,
       finite,
     };
   }

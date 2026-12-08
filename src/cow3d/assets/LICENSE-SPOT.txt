@@ -1,0 +1,9 @@
+Spot the Cow 3D Model
+Author: Keenan Crane (Carnegie Mellon University)
+Source: https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/#spot
+        (mirrored via https://github.com/alecjacobson/common-3d-test-models)
+License: CC0 1.0 Universal (Public Domain Dedication)
+         https://creativecommons.org/publicdomain/zero/1.0/
+
+To the extent possible under law, Keenan Crane has waived all copyright and
+related or neighboring rights to the Spot 3D model.

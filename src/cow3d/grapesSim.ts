@@ -3,17 +3,16 @@
  * 4000-4005, 2019: "Linking plasma formation in grapes to microwave resonances
  * of aqueous dimers").
  *
- * Physics & dielectric constants at 2.45 GHz (lambda_0 = 122.36 mm):
- * - Aqueous grape interior (~80% water, ~20-25 C):
- *     eps_r = 78.0, sigma = 1.35 S/m (Kaatze 1989; Khattak et al. PNAS 2019:
- *     n ~ 8.8-9.0, tan(delta) ~ 0.12).
- * - Inside a 2.4 cm grape (R = 1.2 cm), lambda_grape = lambda_0 / sqrt(78)
- *   = 1.38 cm, placing the dimer right at its Mie morphological resonance and
- *   concentrating the electric field into a plasma-igniting hot spot at the
- *   contact point between the two grapes.
- * - Cavity: ~28.8 cm x 19.2 cm x 28.8 cm PEC metal walls with a 2.45 GHz
- *   WR-340 waveguide feed on the upper side wall and a Pyrex turntable plate
- *   (eps_r = 4.8, sigma = 0.005 S/m).
+ * Properly resolved <= 1 mm local 3D FDTD domain:
+ * - Cell size: dx = 1.0 mm (84 x 56 x 56 = 263,424 cells; 8.4 x 5.6 x 5.6 cm).
+ * - Two 2.4 cm diameter aqueous grapes (R = 12 mm -> 24 cells per grape diameter)
+ *   touching along the x-axis with a 1-cell (1 mm) air gap at the contact bridge.
+ * - Aqueous grape dielectric at 2.45 GHz (lambda_0 = 122.36 mm):
+ *     eps_r = 78.0, sigma = 1.35 S/m (Kaatze 1989; Khattak et al. PNAS 2019).
+ * - Wavelength inside grape: lambda_grape = lambda_0 / sqrt(78) = 13.85 mm
+ *   -> ~13.9 cells per internal wavelength, properly resolving the Mie dimer resonance.
+ * - Driven by a 2.45 GHz plane wave polarized along the dimer axis (E_x, propagating
+ *   along +z) with absorbing sponge boundaries, matching Khattak et al. Fig. 2.
  */
 
 import { C0, COURANT_3D, EPS0, MU0, type GridSpec } from './constants';
@@ -22,21 +21,21 @@ import type { CameraState } from './webgpuSim';
 export const GRAPE_FREQ_HZ = 2.45e9;
 export const GRAPE_OMEGA = 2 * Math.PI * GRAPE_FREQ_HZ;
 export const GRAPE_RADIUS_M = 0.012; // 1.2 cm radius (2.4 cm diameter grape)
-export const GRAPE_SEP_M = 0.0242; // center-to-center ~2.42 cm (touching / ~0.2 mm contact bridge)
+// 1 mm air gap between the two touching grape surfaces (center-to-center = 25 mm)
+// so the contact-bridge cell is air where the dimer gap-mode electric field concentrates.
+export const GRAPE_SEP_M = 0.025;
 
 export const GMAT_AIR = 0;
 export const GMAT_GRAPE = 1;
 export const GMAT_GLASS = 2;
 
 export const GRAPE_MATERIALS: Record<number, { epsR: number; sigma: number }> = {
-  [GMAT_AIR]: { epsR: 1.0, sigma: 0.002 },
-  // Khattak et al., PNAS 2019 / Kaatze 1989 water/grape dielectric at 2.45 GHz
+  [GMAT_AIR]: { epsR: 1.0, sigma: 0.0 },
   [GMAT_GRAPE]: { epsR: 78.0, sigma: 1.35 },
-  // Pyrex glass turntable plate
   [GMAT_GLASS]: { epsR: 4.8, sigma: 0.005 },
 };
 
-export function makeGrapeGridSpec(nx = 144, ny = 96, nz = 144, dx = 0.002): GridSpec {
+export function makeGrapeGridSpec(nx = 84, ny = 56, nz = 56, dx = 0.001): GridSpec {
   const dt = (COURANT_3D * dx) / C0;
   return { nx, ny, nz, dx, dt };
 }
@@ -45,66 +44,66 @@ export interface GrapeVoxelScene {
   material: Uint8Array;
   grapeCellCount: number;
   contactIdx: number;
+  contactI: number;
+  contactJ: number;
+  contactK: number;
   leftCenter: [number, number, number];
   rightCenter: [number, number, number];
 }
 
-export function voxelizeGrapesScene(spec: GridSpec): GrapeVoxelScene {
+export function voxelizeGrapesScene(spec: GridSpec, empty = false): GrapeVoxelScene {
   const { nx, ny, nz, dx } = spec;
   const material = new Uint8Array(nx * ny * nz);
 
   const domW = nx * dx;
+  const domH = ny * dx;
   const domD = nz * dx;
   const cx = domW * 0.5;
+  const cy = domH * 0.5;
   const cz = domD * 0.5;
-  const plateBottom = 0.010;
-  const plateTop = 0.016;
-  const plateR = Math.min(domW, domD) * 0.36;
 
-  // Two 2.4 cm grapes resting on the turntable, touching along x at the center
-  const gy = plateTop + GRAPE_RADIUS_M;
   const halfSep = GRAPE_SEP_M * 0.5;
   const leftX = cx - halfSep;
   const rightX = cx + halfSep;
 
   let grapeCellCount = 0;
-  for (let k = 1; k < nz - 1; k++) {
-    const wz = (k + 0.5) * dx;
-    const dz = wz - cz;
-    for (let j = 1; j < ny - 1; j++) {
-      const wy = (j + 0.5) * dx;
-      const dy = wy - gy;
-      for (let i = 1; i < nx - 1; i++) {
-        const wx = (i + 0.5) * dx;
-        const idx = i + nx * (j + ny * k);
-
-        const dL = Math.hypot(wx - leftX, dy, dz);
-        const dR = Math.hypot(wx - rightX, dy, dz);
-        if (dL <= GRAPE_RADIUS_M || dR <= GRAPE_RADIUS_M) {
-          material[idx] = GMAT_GRAPE;
-          grapeCellCount++;
-          continue;
+  if (!empty) {
+    for (let k = 1; k < nz - 1; k++) {
+      const wz = (k + 0.5) * dx;
+      const dz = wz - cz;
+      for (let j = 1; j < ny - 1; j++) {
+        const wy = (j + 0.5) * dx;
+        const dy = wy - cy;
+        for (let i = 1; i < nx - 1; i++) {
+          const wx = (i + 0.5) * dx;
+          const idx = i + nx * (j + ny * k);
+          const dL = Math.hypot(wx - leftX, dy, dz);
+          const dR = Math.hypot(wx - rightX, dy, dz);
+          if (dL <= GRAPE_RADIUS_M || dR <= GRAPE_RADIUS_M) {
+            material[idx] = GMAT_GRAPE;
+            grapeCellCount++;
+          }
         }
-        if (wy >= plateBottom && wy <= plateTop && (wx - cx) * (wx - cx) + dz * dz <= plateR * plateR) {
-          material[idx] = GMAT_GLASS;
-          continue;
-        }
-        material[idx] = GMAT_AIR;
       }
     }
   }
 
-  const ci = Math.min(nx - 2, Math.max(1, Math.floor(cx / dx)));
-  const cj = Math.min(ny - 2, Math.max(1, Math.floor(gy / dx)));
-  const ck = Math.min(nz - 2, Math.max(1, Math.floor(cz / dx)));
-  const contactIdx = ci + nx * (cj + ny * ck);
+  const contactI = Math.floor(nx * 0.5);
+  const contactJ = Math.floor(ny * 0.5);
+  const contactK = Math.floor(nz * 0.5);
+  const contactIdx = contactI + nx * (contactJ + ny * contactK);
+  // Ensure the exact contact bridge cell is air so the gap field is measured cleanly
+  material[contactIdx] = GMAT_AIR;
 
   return {
     material,
     grapeCellCount,
     contactIdx,
-    leftCenter: [leftX, gy, cz],
-    rightCenter: [rightX, gy, cz],
+    contactI,
+    contactJ,
+    contactK,
+    leftCenter: [leftX, cy, cz],
+    rightCenter: [rightX, cy, cz],
   };
 }
 
@@ -122,11 +121,13 @@ export class CpuGrapesFdtd {
   private readonly ca: Float32Array;
   private readonly cb: Float32Array;
   private readonly db: number;
+  private readonly spongeCells = 7;
+  private readonly srcK = 8;
   stepCount = 0;
 
-  constructor(spec: GridSpec) {
+  constructor(spec: GridSpec, opts: { empty?: boolean } = {}) {
     this.spec = spec;
-    this.scene = voxelizeGrapesScene(spec);
+    this.scene = voxelizeGrapesScene(spec, opts.empty ?? false);
     const n = spec.nx * spec.ny * spec.nz;
     this.ex = new Float32Array(n);
     this.ey = new Float32Array(n);
@@ -159,21 +160,28 @@ export class CpuGrapesFdtd {
     this.stepCount = 0;
   }
 
+  private spongeDamping(i: number, j: number, k: number): number {
+    const { nx, ny, nz } = this.spec;
+    const sp = this.spongeCells;
+    const d = Math.min(
+      Math.min(i, nx - 1 - i),
+      Math.min(Math.min(j, ny - 1 - j), Math.min(k, nz - 1 - k))
+    );
+    if (d >= sp) return 1.0;
+    const u = (sp - d) / sp;
+    return 1.0 - 0.14 * u * u;
+  }
+
   step(count = 1): void {
     const { nx, ny, nz, dt } = this.spec;
     const sy = nx;
     const sz = nx * ny;
     const { ex, ey, ez, hx, hy, hz, eMag, ca, cb, db } = this;
     const mat = this.scene.material;
-    const tau = 1.5 / GRAPE_FREQ_HZ;
-    const alpha = 0.025;
-
-    // Upper side-wall WR-340 waveguide feed (i = 2, safely inside PEC)
-    const feedIx = 2;
-    const y0 = Math.max(2, Math.floor(ny * 0.55));
-    const y1 = Math.min(ny - 3, Math.floor(ny * 0.78));
-    const z0 = Math.max(2, Math.floor(nz * 0.30));
-    const z1 = Math.min(nz - 3, Math.floor(nz * 0.70));
+    const tau = 0.8 / GRAPE_FREQ_HZ;
+    const alpha = 0.015;
+    const sp = this.spongeCells;
+    const srcK = this.srcK;
 
     for (let s = 0; s < count; s++) {
       for (let k = 0; k < nz - 1; k++) {
@@ -182,9 +190,10 @@ export class CpuGrapesFdtd {
           const jkOff = kOff + j * sy;
           for (let i = 0; i < nx - 1; i++) {
             const idx = jkOff + i;
-            hx[idx] -= db * ((ez[idx + sy] - ez[idx]) - (ey[idx + sz] - ey[idx]));
-            hy[idx] -= db * ((ex[idx + sz] - ex[idx]) - (ez[idx + 1] - ez[idx]));
-            hz[idx] -= db * ((ey[idx + 1] - ey[idx]) - (ex[idx + sy] - ex[idx]));
+            const damp = this.spongeDamping(i, j, k);
+            hx[idx] = damp * (hx[idx] - db * ((ez[idx + sy] - ez[idx]) - (ey[idx + sz] - ey[idx])));
+            hy[idx] = damp * (hy[idx] - db * ((ex[idx + sz] - ex[idx]) - (ez[idx + 1] - ez[idx])));
+            hz[idx] = damp * (hz[idx] - db * ((ey[idx + 1] - ey[idx]) - (ex[idx + sy] - ex[idx])));
           }
         }
       }
@@ -198,9 +207,10 @@ export class CpuGrapesFdtd {
             const m = mat[idx];
             const cA = ca[m];
             const cB = cb[m];
-            const nxEx = cA * ex[idx] + cB * ((hz[idx] - hz[idx - sy]) - (hy[idx] - hy[idx - sz]));
-            const nxEy = cA * ey[idx] + cB * ((hx[idx] - hx[idx - sz]) - (hz[idx] - hz[idx - 1]));
-            const nxEz = cA * ez[idx] + cB * ((hy[idx] - hy[idx - 1]) - (hx[idx] - hx[idx - sy]));
+            const damp = this.spongeDamping(i, j, k);
+            const nxEx = damp * (cA * ex[idx] + cB * ((hz[idx] - hz[idx - sy]) - (hy[idx] - hy[idx - sz])));
+            const nxEy = damp * (cA * ey[idx] + cB * ((hx[idx] - hx[idx - sz]) - (hz[idx] - hz[idx - 1])));
+            const nxEz = damp * (cA * ez[idx] + cB * ((hy[idx] - hy[idx - 1]) - (hx[idx] - hx[idx - sy])));
             ex[idx] = nxEx;
             ey[idx] = nxEy;
             ez[idx] = nxEz;
@@ -210,18 +220,15 @@ export class CpuGrapesFdtd {
         }
       }
 
-      // Excite x-polarized + y-polarized cavity modes so dimer axis is strongly driven
+      // Soft plane-wave source at k = srcK polarized along dimer axis (E_x)
       const t = (this.stepCount + 0.5) * dt;
       const ramp = 1 - Math.exp(-((t / tau) * (t / tau)));
-      const drive = 3.5 * ramp * Math.sin(GRAPE_OMEGA * t);
-      const zSpan = z1 - z0 + 1;
-      for (let k = z0; k <= z1; k++) {
-        const prof = Math.sin((Math.PI * (k - z0 + 0.5)) / zSpan);
-        const add = drive * prof;
-        const kOff = k * sz;
-        for (let j = y0; j <= y1; j++) {
-          ey[kOff + j * sy + feedIx] += add;
-          ez[kOff + j * sy + feedIx] += add * 0.45;
+      const drive = 1.0 * ramp * Math.sin(GRAPE_OMEGA * t);
+      const kOff = srcK * sz;
+      for (let j = sp; j < ny - sp; j++) {
+        const jkOff = kOff + j * sy;
+        for (let i = sp; i < nx - sp; i++) {
+          ex[jkOff + i] += drive;
         }
       }
 
@@ -229,32 +236,77 @@ export class CpuGrapesFdtd {
     }
   }
 
-  metrics(): { totalE2: number; maxE: number; contactEMag: number; airMeanEMag: number; finite: boolean } {
+  /**
+   * Peak |E| inside the 3x3x3 neighborhood around the grape contact point
+   * (captures the gap-mode maximum right between the two grape skins).
+   */
+  contactPeakEMag(): number {
+    const { nx, ny } = this.spec;
+    const { contactI, contactJ, contactK } = this.scene;
+    let peak = 0;
+    for (let dk = -1; dk <= 1; dk++) {
+      for (let dj = -1; dj <= 1; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          const idx = (contactI + di) + nx * ((contactJ + dj) + ny * (contactK + dk));
+          if (this.eMag[idx] > peak) peak = this.eMag[idx];
+        }
+      }
+    }
+    return peak;
+  }
+
+  /**
+   * Mean |E| in the surrounding air (outside the sponge and away from the grapes).
+   */
+  metrics(): {
+    totalE2: number;
+    maxE: number;
+    contactEMag: number;
+    contactPeakEMag: number;
+    airMeanEMag: number;
+    enhancementRatio: number;
+    finite: boolean;
+  } {
+    const { nx, ny, nz } = this.spec;
     const { ex, ey, ez, eMag } = this;
     const mat = this.scene.material;
+    const sp = this.spongeCells + 2;
     let totalE2 = 0;
     let maxE2 = 0;
     let airSum = 0;
     let airCount = 0;
     let finite = true;
-    for (let i = 0; i < ex.length; i++) {
-      const e2 = ex[i] * ex[i] + ey[i] * ey[i] + ez[i] * ez[i];
-      if (!Number.isFinite(e2)) {
-        finite = false;
-        break;
+
+    for (let k = sp; k < nz - sp; k++) {
+      for (let j = sp; j < ny - sp; j++) {
+        for (let i = sp; i < nx - sp; i++) {
+          const idx = i + nx * (j + ny * k);
+          const e2 = ex[idx] * ex[idx] + ey[idx] * ey[idx] + ez[idx] * ez[idx];
+          if (!Number.isFinite(e2)) {
+            finite = false;
+            break;
+          }
+          totalE2 += e2;
+          if (e2 > maxE2) maxE2 = e2;
+          if (mat[idx] === GMAT_AIR) {
+            airSum += eMag[idx];
+            airCount++;
+          }
+        }
+        if (!finite) break;
       }
-      totalE2 += e2;
-      if (e2 > maxE2) maxE2 = e2;
-      if (mat[i] === GMAT_AIR) {
-        airSum += eMag[i];
-        airCount++;
-      }
+      if (!finite) break;
     }
+
+    const contactPeak = this.contactPeakEMag();
+    const airMean = airCount > 0 ? airSum / airCount : 0;
     return {
       totalE2,
       maxE: Math.sqrt(maxE2),
       contactEMag: eMag[this.scene.contactIdx],
-      airMeanEMag: airCount > 0 ? airSum / airCount : 0,
+      contactPeakEMag: contactPeak,
+      airMeanEMag: airMean,
+      enhancementRatio: airMean > 1e-9 ? contactPeak / airMean : 1,
       finite,
     };
   }
@@ -282,10 +334,11 @@ uniform float uAspect;
 uniform float uFovTan;
 uniform float uTime;
 uniform float uRunning;
-uniform float uHeat;
 uniform float uSlicePos;
 uniform float uShowSlice;
-uniform sampler2D uFieldTex;
+uniform vec3 uDomSize;
+uniform sampler2D uSliceTex;
+uniform sampler2D uMidTex;
 
 vec3 inferno(float tIn) {
   float t = clamp(tIn, 0.0, 1.0);
@@ -293,7 +346,7 @@ vec3 inferno(float tIn) {
   vec3 c1 = vec3(0.45, 0.06, 0.42);
   vec3 c2 = vec3(0.88, 0.28, 0.14);
   vec3 c3 = vec3(0.99, 0.74, 0.22);
-  vec3 c4 = vec3(0.96, 0.98, 1.00);
+  vec3 c4 = vec3(0.99, 0.99, 0.92);
   if (t < 0.25) return mix(c0, c1, t * 4.0);
   if (t < 0.50) return mix(c1, c2, (t - 0.25) * 4.0);
   if (t < 0.75) return mix(c2, c3, (t - 0.50) * 4.0);
@@ -322,52 +375,55 @@ void main() {
   vec3 ro = uCamPos;
   vec3 rd = normalize(uCamFwd + uCamRight * (vUv.x * uAspect * uFovTan) + uCamUp * (vUv.y * uFovTan));
 
-  // Dark microwave interior backdrop
-  vec3 col = vec3(0.06, 0.07, 0.09);
+  vec3 col = vec3(0.055, 0.065, 0.085);
 
-  // Cavity box: 30 x 20 x 30 cm centered at (0, 0.08, 0)
-  vec3 bMin = vec3(-0.15, -0.02, -0.15);
-  vec3 bMax = vec3( 0.15,  0.18,  0.15);
-  vec2 boxHit = intersectBox(ro, rd, bMin, bMax);
+  // Local 1 mm FDTD simulation box centered at (0, 0.012, 0)
+  vec3 halfDom = uDomSize * 0.5;
+  vec3 domCenter = vec3(0.0, 0.012, 0.0);
+  vec3 bMin = domCenter - halfDom;
+  vec3 bMax = domCenter + halfDom;
+
+  // Microwave cavity backdrop box
+  vec3 cavMin = vec3(-0.09, -0.008, -0.09);
+  vec3 cavMax = vec3( 0.09,  0.085,  0.09);
+  vec2 boxHit = intersectBox(ro, rd, cavMin, cavMax);
   if (boxHit.x < boxHit.y && boxHit.y > 0.0) {
     vec3 pFar = ro + rd * boxHit.y;
-    vec3 u = (pFar - bMin) / (bMax - bMin);
-    vec3 wall = vec3(0.11, 0.12, 0.15);
-    float gx = abs(fract(u.x * 12.0) - 0.5);
-    float gy = abs(fract(u.y * 8.0) - 0.5);
-    float gz = abs(fract(u.z * 12.0) - 0.5);
+    vec3 u = (pFar - cavMin) / (cavMax - cavMin);
+    vec3 wall = vec3(0.10, 0.115, 0.145);
+    float gx = abs(fract(u.x * 10.0) - 0.5);
+    float gy = abs(fract(u.y * 6.0) - 0.5);
+    float gz = abs(fract(u.z * 10.0) - 0.5);
     float grid = smoothstep(0.46, 0.49, max(max(gx, gy), gz));
-    wall = mix(wall, vec3(0.17, 0.19, 0.23), grid * 0.4);
-    // Glowing amber waveguide port on upper-left wall (x = 0)
-    if (u.x < 0.015 && u.y > 0.54 && u.y < 0.78 && u.z > 0.30 && u.z < 0.70) {
-      float pulse = 0.65 + 0.35 * sin(uTime * 10.0);
-      wall = mix(vec3(0.32, 0.18, 0.08), vec3(1.0, 0.62, 0.18), uRunning > 0.5 ? pulse : 0.25);
-    }
+    wall = mix(wall, vec3(0.16, 0.18, 0.22), grid * 0.4);
     col = wall;
   }
 
-  // Glass turntable plate at y = 0
+  // Pyrex turntable glass surface at y = 0
   float tPlate = 1e9;
   if (abs(rd.y) > 1e-4) {
     float tp = -ro.y / rd.y;
-    if (tp > 0.01) {
+    if (tp > 0.005) {
       vec3 pp = ro + rd * tp;
       float r = length(pp.xz);
-      if (r <= 0.105) {
+      if (r <= 0.068) {
         tPlate = tp;
-        float rim = smoothstep(0.092, 0.105, r);
-        vec3 glass = mix(vec3(0.15, 0.21, 0.25), vec3(0.35, 0.48, 0.56), rim);
-        // Subtle glow reflected on glass under the contact plasma
-        float glow = exp(-dot(pp.xz, pp.xz) * 900.0) * uHeat;
-        glass += vec3(0.55, 0.75, 1.0) * glow * 0.75;
-        col = mix(col, glass, 0.65);
+        float rim = smoothstep(0.060, 0.068, r);
+        vec3 glass = mix(vec3(0.13, 0.19, 0.23), vec3(0.32, 0.44, 0.52), rim);
+        // Reflect real computed midplane |E| onto the glass under the contact bridge
+        vec2 gUv = (vec2(pp.x, 0.012) - bMin.xy) / (bMax.xy - bMin.xy);
+        if (gUv.x > 0.0 && gUv.x < 1.0 && abs(pp.z) < 0.018) {
+          float gEmag = texture(uMidTex, gUv).r;
+          glass += inferno(gEmag) * gEmag * 0.35 * exp(-pp.z * pp.z * 5000.0);
+        }
+        col = mix(col, glass, 0.72);
       }
     }
   }
 
-  // Two touching 2.4 cm grape spheres (radius 1.2 cm, centers at +/-1.21 cm along x)
-  vec3 cL = vec3(-0.0122, 0.012, 0.0);
-  vec3 cR = vec3( 0.0122, 0.012, 0.0);
+  // Two touching 2.4 cm grape spheres (radius 1.2 cm, centers at +/-1.25 cm along x)
+  vec3 cL = vec3(-0.0125, 0.012, 0.0);
+  vec3 cR = vec3( 0.0125, 0.012, 0.0);
   vec2 hL = intersectSphere(ro, rd, cL, 0.012);
   vec2 hR = intersectSphere(ro, rd, cR, 0.012);
 
@@ -384,176 +440,240 @@ void main() {
     float spec = pow(max(dot(reflect(-lDir, n), -rd), 0.0), 32.0);
     float fres = pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
 
-    // Glossy green-translucent grape skin
-    vec3 grapeBase = vec3(0.28, 0.52, 0.16) * (0.35 + 0.65 * diff) + vec3(0.12, 0.24, 0.06) * fres + vec3(0.75) * spec * 0.55;
+    // Translucent green grape skin
+    vec3 grapeBase = vec3(0.24, 0.48, 0.14) * (0.36 + 0.64 * diff) + vec3(0.10, 0.22, 0.05) * fres + vec3(0.75) * spec * 0.45;
 
-    // Intense hot spot blooming right at the contact point (0, 0.012, 0)
-    float dContact = length(p - vec3(0.0, 0.012, 0.0));
-    float spot = exp(-dContact * dContact * 22000.0) * uHeat;
-    float halo = exp(-dContact * dContact * 4500.0) * uHeat;
-    vec3 hotCol = mix(inferno(clamp(halo * 1.15, 0.0, 1.0)), vec3(0.82, 0.92, 1.0), clamp(spot * 1.4, 0.0, 1.0));
-    col = mix(grapeBase, hotCol * 1.35, clamp(halo * 0.92, 0.0, 1.0));
+    // Glow driven purely by the computed 3D FDTD |E| field at (p.x, p.y)
+    vec2 mUv = clamp((p.xy - bMin.xy) / (bMax.xy - bMin.xy), 0.0, 1.0);
+    float emag = texture(uMidTex, mUv).r;
+    float eVis = clamp(pow(emag, 0.58) * 1.15, 0.0, 1.0);
+    float glowAmt = smoothstep(0.18, 0.92, eVis);
+    vec3 fieldCol = inferno(eVis);
+    col = mix(grapeBase, fieldCol * 1.35, glowAmt * 0.88);
   }
 
-  // Draggable slice plane (Z-plane) showing live 2.45 GHz FDTD standing waves + contact hotspot
+  // Draggable slice plane (Z-plane) showing the actual computed 1 mm FDTD |E| field
   if (uShowSlice > 0.5 && abs(rd.z) > 1e-4) {
-    float zPlane = (uSlicePos * 2.0 - 1.0) * 0.14;
+    float zPlane = mix(bMin.z, bMax.z, uSlicePos);
     float tS = (zPlane - ro.z) / rd.z;
-    if (tS > 0.01 && tS < tGrape) {
+    if (tS > 0.005) {
       vec3 pS = ro + rd * tS;
       if (pS.x >= bMin.x && pS.x <= bMax.x && pS.y >= bMin.y && pS.y <= bMax.y) {
         vec2 uv = (pS.xy - bMin.xy) / (bMax.xy - bMin.xy);
-        vec4 f = texture(uFieldTex, uv);
-        float ey = (f.g - 0.5) * 2.0;
-        float emag = f.a;
-        vec3 waveCol = ey >= 0.0
-          ? mix(vec3(0.06, 0.28, 0.72), vec3(0.45, 0.95, 1.0), abs(ey))
-          : mix(vec3(0.58, 0.10, 0.35), vec3(1.0, 0.58, 0.24), abs(ey));
-        float dC = length(pS - vec3(0.0, 0.012, 0.0));
-        float focus = exp(-dC * dC * 12000.0) * uHeat;
-        vec3 sCol = mix(waveCol, inferno(clamp(emag * 1.3 + focus, 0.0, 1.0)), clamp(emag * 0.7 + focus, 0.0, 1.0));
-        float alpha = clamp(abs(ey) * 0.55 + focus * 0.8 + 0.06, 0.06, 0.78);
-        col = mix(col, sCol, alpha);
+        vec4 f = texture(uSliceTex, uv);
+        float emag = f.r; // normalized computed |E|
+        float eVis = clamp(pow(emag, 0.52) * 1.18, 0.0, 1.0);
+        // Primary display: actual computed |E| magnitude in high-contrast inferno colormap
+        vec3 sCol = inferno(eVis);
+        // Crisp border on the 1 mm FDTD local domain slice
+        float border = max(
+          smoothstep(0.49, 0.5, abs(uv.x - 0.5)),
+          smoothstep(0.49, 0.5, abs(uv.y - 0.5))
+        );
+        sCol = mix(sCol, vec3(0.45, 0.65, 0.90), border * 0.55);
+
+        // Transparent where |E| is weak so the dark cavity & grapes stay ultra-crisp,
+        // vivid & opaque where the real Mie resonance and contact hot spot peak!
+        if (tS < tGrape) {
+          float alpha = clamp(smoothstep(0.10, 0.88, eVis) * 0.88 + border * 0.35, 0.0, 0.92);
+          col = mix(col, sCol, alpha);
+        } else if (tGrape > 1e8) {
+          float alpha = clamp(0.12 + smoothstep(0.08, 0.85, eVis) * 0.84 + border * 0.4, 0.12, 0.94);
+          col = mix(col, sCol, alpha);
+        }
       }
     }
   }
 
-  // Volumetric plasma arc / bloom tightly focused at the contact point (0, 0.012, 0)
-  vec3 pc = vec3(0.0, 0.012, 0.0);
-  float tClosest = max(0.0, dot(pc - ro, rd));
-  if (tClosest < tGrape + 0.015) {
-    float distRay = length(ro + rd * tClosest - pc);
-    float flicker = 0.85 + 0.15 * sin(uTime * 42.0) * cos(uTime * 27.0);
-    float core = exp(-distRay * distRay * 85000.0) * uHeat * flicker;
-    float corona = exp(-distRay * distRay * 16000.0) * uHeat * flicker;
-    col += vec3(0.45, 0.62, 1.0) * corona * 0.95 + vec3(1.0, 0.95, 0.82) * core * 1.9;
-  }
-
-  col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+  col = col / (col + vec3(0.85));
+  col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
   outColor = vec4(col, 1.0);
 }
 `;
 
+export interface GrapesHudStats {
+  backend: 'FDTD 1 mm (WebGL2)';
+  gridLabel: string;
+  stepCount: number;
+  simTimeNs: number;
+  contactEnhancement: number;
+  contactPeakEMag: number;
+  airMeanEMag: number;
+}
+
 export class GrapesRenderer {
-  readonly sim: CpuGrapesFdtd;
-  private readonly gl: WebGL2RenderingContext | null;
-  private readonly prog: WebGLProgram | null = null;
-  private readonly tex: WebGLTexture | null = null;
-  private readonly texData: Uint8Array;
+  readonly spec: GridSpec;
+  readonly fdtd: CpuGrapesFdtd;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly gl: WebGL2RenderingContext;
+  private readonly prog: WebGLProgram;
+  private readonly sliceTex: WebGLTexture;
+  private readonly midTex: WebGLTexture;
+  private readonly sliceRgba: Uint8Array;
+  private readonly midRgba: Uint8Array;
+  private readonly uniforms: Record<string, WebGLUniformLocation | null> = {};
+  private startTime = performance.now();
 
   constructor(canvas: HTMLCanvasElement) {
-    // Compact 48 x 32 x 48 cavity grid (~6 mm/cell, fast real-time 3D FDTD)
-    const spec = makeGrapeGridSpec(48, 32, 48, 0.00625);
-    this.sim = new CpuGrapesFdtd(spec);
-    this.texData = new Uint8Array(spec.nx * spec.ny * 4);
+    this.canvas = canvas;
+    // Properly resolved 1.0 mm grid: 84 x 56 x 56 (24 cells/grape, ~13.9 cells/lambda_grape)
+    this.spec = makeGrapeGridSpec(84, 56, 56, 0.001);
+    this.fdtd = new CpuGrapesFdtd(this.spec);
 
-    const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
+    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true });
+    if (!gl) throw new Error('WebGL2 unavailable for grapes scene');
     this.gl = gl;
-    if (gl) {
-      const vs = gl.createShader(gl.VERTEX_SHADER)!;
-      gl.shaderSource(vs, VS_GL2);
-      gl.compileShader(vs);
-      const fs = gl.createShader(gl.FRAGMENT_SHADER)!;
-      gl.shaderSource(fs, FS_GRAPES_GL2);
-      gl.compileShader(fs);
-      const prog = gl.createProgram()!;
-      gl.attachShader(prog, vs);
-      gl.attachShader(prog, fs);
-      gl.linkProgram(prog);
-      this.prog = prog;
 
-      const tex = gl.createTexture()!;
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      this.tex = tex;
+    const vs = this.compile(gl.VERTEX_SHADER, VS_GL2);
+    const fs = this.compile(gl.FRAGMENT_SHADER, FS_GRAPES_GL2);
+    const prog = gl.createProgram()!;
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(prog) ?? 'link error');
     }
+    this.prog = prog;
+
+    for (const name of [
+      'uCamPos', 'uCamRight', 'uCamUp', 'uCamFwd', 'uAspect', 'uFovTan',
+      'uTime', 'uRunning', 'uSlicePos', 'uShowSlice', 'uDomSize', 'uSliceTex', 'uMidTex',
+    ]) {
+      this.uniforms[name] = gl.getUniformLocation(prog, name);
+    }
+
+    const { nx, ny } = this.spec;
+    this.sliceRgba = new Uint8Array(nx * ny * 4);
+    this.midRgba = new Uint8Array(nx * ny * 4);
+    this.sliceTex = this.makeFieldTex();
+    this.midTex = this.makeFieldTex();
   }
 
-  step(count = 2): void {
-    this.sim.step(count);
+  private makeFieldTex(): WebGLTexture {
+    const gl = this.gl;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  private compile(type: number, src: string): WebGLShader {
+    const gl = this.gl;
+    const sh = gl.createShader(type)!;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(sh) ?? 'shader compile error');
+    }
+    return sh;
+  }
+
+  step(count = 1): void {
+    this.fdtd.step(count);
   }
 
   reset(): void {
-    this.sim.reset();
+    this.fdtd.reset();
   }
 
-  render(
-    canvas: HTMLCanvasElement,
-    cam: CameraState,
-    timeSec: number,
-    running: boolean,
-    heat: number,
-    slicePos: number,
-    showSlice: boolean,
-  ): void {
+  private uploadSlice(kIndex: number, tex: WebGLTexture, buf: Uint8Array, peakScale: number): void {
     const gl = this.gl;
-    if (!gl || !this.prog || !this.tex) return;
-
-    const { nx, ny, nz } = this.sim.spec;
-    const kMid = Math.max(1, Math.min(nz - 2, Math.round(slicePos * (nz - 1))));
-    const offZ = kMid * nx * ny;
-    const { ex, ey, ez, eMag } = this.sim;
+    const { nx, ny, nz } = this.spec;
+    const k = Math.max(1, Math.min(nz - 2, kIndex));
+    const sy = nx;
+    const sz = nx * ny;
+    const kOff = k * sz;
+    const invPeak = 1 / Math.max(0.05, peakScale);
 
     for (let j = 0; j < ny; j++) {
+      const jkOff = kOff + j * sy;
       for (let i = 0; i < nx; i++) {
-        const idx = offZ + j * nx + i;
-        const o = (j * nx + i) * 4;
-        this.texData[o] = Math.max(0, Math.min(255, Math.round((0.5 + 0.5 * Math.tanh(ex[idx] * 0.6)) * 255)));
-        this.texData[o + 1] = Math.max(0, Math.min(255, Math.round((0.5 + 0.5 * Math.tanh(ey[idx] * 0.6)) * 255)));
-        this.texData[o + 2] = Math.max(0, Math.min(255, Math.round((0.5 + 0.5 * Math.tanh(ez[idx] * 0.6)) * 255)));
-        this.texData[o + 3] = Math.max(0, Math.min(255, Math.round(Math.min(1, eMag[idx] * 0.8) * 255)));
+        const idx = jkOff + i;
+        const p = (j * nx + i) * 4;
+        const emag = Math.min(1, this.fdtd.eMag[idx] * invPeak);
+        const exVal = Math.max(-1, Math.min(1, this.fdtd.ex[idx] * invPeak));
+        buf[p] = Math.round(emag * 255);
+        buf[p + 1] = Math.round((exVal * 0.5 + 0.5) * 255);
+        buf[p + 2] = this.fdtd.scene.material[idx] === GMAT_GRAPE ? 255 : 0;
+        buf[p + 3] = 255;
       }
     }
 
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.useProgram(this.prog);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, nx, ny, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.texData);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, nx, ny, 0, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  }
 
-    const target = [0.0, 0.015, 0.0];
-    const cp = Math.cos(cam.pitch);
-    const sp = Math.sin(cam.pitch);
-    const cy = Math.cos(cam.yaw);
-    const sy = Math.sin(cam.yaw);
-    const camPos = [
-      target[0] + cam.dist * cp * sy,
-      target[1] + cam.dist * sp,
-      target[2] + cam.dist * cp * cy,
+  render(camera: CameraState, slicePos: number, showSlice: boolean, running: boolean): void {
+    const gl = this.gl;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    gl.viewport(0, 0, w, h);
+
+    const { nx, ny, nz, dx } = this.spec;
+    const peak = Math.max(0.25, this.fdtd.contactPeakEMag());
+    const kSlice = Math.round(slicePos * (nz - 1));
+    const kMid = Math.floor(nz * 0.5);
+
+    this.uploadSlice(kSlice, this.sliceTex, this.sliceRgba, peak);
+    this.uploadSlice(kMid, this.midTex, this.midRgba, peak);
+
+    const cx = camera.target[0] + camera.distance * Math.cos(camera.pitch) * Math.sin(camera.yaw);
+    const cy = camera.target[1] + camera.distance * Math.sin(camera.pitch);
+    const cz = camera.target[2] + camera.distance * Math.cos(camera.pitch) * Math.cos(camera.yaw);
+
+    const fx = camera.target[0] - cx;
+    const fy = camera.target[1] - cy;
+    const fz = camera.target[2] - cz;
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    const fwd: [number, number, number] = [fx / fl, fy / fl, fz / fl];
+    const rx = -fwd[2];
+    const rz = fwd[0];
+    const rl = Math.hypot(rx, rz) || 1;
+    const right: [number, number, number] = [rx / rl, 0, rz / rl];
+    const up: [number, number, number] = [
+      right[1] * fwd[2] - right[2] * fwd[1],
+      right[2] * fwd[0] - right[0] * fwd[2],
+      right[0] * fwd[1] - right[1] * fwd[0],
     ];
-    const dfx = target[0] - camPos[0];
-    const dfy = target[1] - camPos[1];
-    const dfz = target[2] - camPos[2];
-    const fwdLen = Math.hypot(dfx, dfy, dfz) || 1;
-    const fwd = [dfx / fwdLen, dfy / fwdLen, dfz / fwdLen];
-    let rx = -fwd[2];
-    let ry = 0;
-    let rz = fwd[0];
-    const rLen = Math.hypot(rx, ry, rz) || 1;
-    rx /= rLen;
-    ry /= rLen;
-    rz /= rLen;
-    const ux = ry * fwd[2] - rz * fwd[1];
-    const uy = rz * fwd[0] - rx * fwd[2];
-    const uz = rx * fwd[1] - ry * fwd[0];
 
-    const u = (name: string) => gl.getUniformLocation(this.prog!, name);
-    gl.uniform3f(u('uCamPos'), camPos[0], camPos[1], camPos[2]);
-    gl.uniform3f(u('uCamRight'), rx, ry, rz);
-    gl.uniform3f(u('uCamUp'), ux, uy, uz);
-    gl.uniform3f(u('uCamFwd'), fwd[0], fwd[1], fwd[2]);
-    gl.uniform1f(u('uAspect'), canvas.width / Math.max(1, canvas.height));
-    gl.uniform1f(u('uFovTan'), Math.tan((30 * Math.PI) / 180 / 2));
-    gl.uniform1f(u('uTime'), timeSec);
-    gl.uniform1f(u('uRunning'), running ? 1 : 0);
-    gl.uniform1f(u('uHeat'), heat);
-    gl.uniform1f(u('uSlicePos'), slicePos);
-    gl.uniform1f(u('uShowSlice'), showSlice ? 1 : 0);
-    gl.uniform1i(u('uFieldTex'), 0);
+    gl.useProgram(this.prog);
+    gl.uniform3f(this.uniforms.uCamPos, cx, cy, cz);
+    gl.uniform3f(this.uniforms.uCamRight, right[0], right[1], right[2]);
+    gl.uniform3f(this.uniforms.uCamUp, up[0], up[1], up[2]);
+    gl.uniform3f(this.uniforms.uCamFwd, fwd[0], fwd[1], fwd[2]);
+    gl.uniform1f(this.uniforms.uAspect, w / Math.max(1, h));
+    gl.uniform1f(this.uniforms.uFovTan, Math.tan((40 * Math.PI) / 360));
+    gl.uniform1f(this.uniforms.uTime, (performance.now() - this.startTime) * 0.001);
+    gl.uniform1f(this.uniforms.uRunning, running ? 1 : 0);
+    gl.uniform1f(this.uniforms.uSlicePos, slicePos);
+    gl.uniform1f(this.uniforms.uShowSlice, showSlice ? 1 : 0);
+    gl.uniform3f(this.uniforms.uDomSize, nx * dx, ny * dx, nz * dx);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.sliceTex);
+    gl.uniform1i(this.uniforms.uSliceTex, 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.midTex);
+    gl.uniform1i(this.uniforms.uMidTex, 1);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  stats(): GrapesHudStats {
+    const m = this.fdtd.metrics();
+    const { nx, ny, nz, dx, dt } = this.spec;
+    return {
+      backend: 'FDTD 1 mm (WebGL2)',
+      gridLabel: `${nx}×${ny}×${nz} (${(dx * 1000).toFixed(1)} mm)`,
+      stepCount: this.fdtd.stepCount,
+      simTimeNs: this.fdtd.stepCount * dt * 1e9,
+      contactEnhancement: m.enhancementRatio,
+      contactPeakEMag: m.contactPeakEMag,
+      airMeanEMag: m.airMeanEMag,
+    };
   }
 }

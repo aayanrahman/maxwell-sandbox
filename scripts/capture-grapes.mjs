@@ -144,40 +144,37 @@ async function main() {
     const TOTAL_FRAMES = 150; // 5.0 seconds at 30 fps
     const tStart = Date.now();
 
+    // Warm up 220 steps of the 1.0 mm 2.45 GHz FDTD so the real Mie dimer resonance
+    // builds smoothly into peak contact-point enhancement within the first 2 seconds
+    for (let w = 0; w < 11; w++) {
+      await page.eval(`window.__grapes3d.stepAndRender(20)`);
+    }
+
     for (let f = 0; f < TOTAL_FRAMES; f++) {
       const t = f / 30;
-      const yaw = 0.34 + Math.sin(t * 0.65) * 0.42;
-      const pitch = 0.25 + Math.sin(t * 0.45) * 0.08;
-      const dist = 0.138 - 0.018 * Math.min(1, t / 3.0);
+      const yaw = 0.06 + Math.sin(t * 0.65) * 0.28;
+      const pitch = 0.22 + Math.sin(t * 0.45) * 0.06;
+      const dist = 0.112 - 0.012 * Math.min(1, t / 3.0);
 
-      let running = false;
-      let timer = 15.0;
-      let heat = 0.0;
-      let steps = 0;
+      const running = true;
+      const timer = Math.max(0, 15.0 * (1 - f / TOTAL_FRAMES));
+      const steps = 3;
       let slicePos = 0.5;
-
-      if (f >= 12) {
-        // Microwave turns ON within the first 0.4s -> plasma blooms in the first 2s
-        running = true;
-        const af = f - 12;
-        steps = 3;
-        timer = Math.max(0, 15.0 * (1 - af / (TOTAL_FRAMES - 12)));
-        heat = Math.min(1.0, af / 32);
-        if (af > 50 && af < 110) {
-          slicePos = 0.32 + 0.36 * (0.5 - 0.5 * Math.cos(((af - 50) / 60) * Math.PI * 2));
-        }
+      if (f > 60 && f < 120) {
+        slicePos = 0.36 + 0.28 * (0.5 - 0.5 * Math.cos(((f - 60) / 60) * Math.PI * 2));
       }
 
       await page.eval(`(async () => {
         window.__grapes3d.setCamera(${yaw}, ${pitch}, ${dist});
-        window.__grapes3d.setState(${running}, ${timer}, ${heat}, ${slicePos}, true);
+        window.__grapes3d.setState(${running}, ${timer}, ${slicePos}, true);
         await window.__grapes3d.stepAndRender(${steps});
       })()`);
 
       await page.screenshot(`${frameDir}/frame-${String(f).padStart(4, '0')}.png`);
       if (f === 75) {
+        const enh = await page.eval(`window.__grapes3d.getEnhancement()`);
         await page.screenshot('media/grapes-hotspots.png');
-        console.log('Saved media/grapes-hotspots.png');
+        console.log(`Saved media/grapes-hotspots.png (computed |E| enhancement = ${enh.toFixed(2)}x)`);
       }
       if (f % 30 === 0) console.log(`Captured frame ${f}/${TOTAL_FRAMES}`);
     }

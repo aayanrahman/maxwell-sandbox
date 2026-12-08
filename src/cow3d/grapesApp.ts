@@ -37,7 +37,8 @@ function formatTimer(sec: number): string {
 export interface GrapesCaptureHandle {
   stepAndRender: (steps: number) => Promise<void>;
   setCamera: (yaw: number, pitch: number, dist?: number) => void;
-  setState: (running: boolean, timerSec: number, heat: number, slicePos?: number, showSlice?: boolean) => void;
+  setState: (running: boolean, timerSec: number, slicePos?: number, showSlice?: boolean) => void;
+  getEnhancement: () => number;
 }
 
 declare global {
@@ -61,8 +62,8 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
   header.className = 'cow-header';
   header.innerHTML = `
     <h1 class="cow-title" style="color:#ffffff;text-shadow:0 2px 12px rgba(0,0,0,0.75)">Why Grapes Spark in a Microwave</h1>
-    <p class="cow-subtitle" style="color:rgba(237,241,247,0.8)">2.45 GHz 3D FDTD (λ = 12.2 cm) · Two 2.4 cm grapes (εr = 78, σ = 1.35 S/m) · Khattak et al., PNAS 2019.</p>
-    <div class="cow-rcs" id="grapes-readout" style="background:rgba(15,23,42,0.85);color:#fef08a;border-color:rgba(251,191,36,0.35)">Contact-point field enhancement: 1.0× (idle)</div>
+    <p class="cow-subtitle" style="color:rgba(237,241,247,0.82)">2.45 GHz 1.0 mm 3D FDTD (13.9 cells/λ_grape) · Two 2.4 cm grapes (εr = 78, σ = 1.35 S/m) · Khattak et al., PNAS 2019.</p>
+    <div class="cow-rcs" id="grapes-readout" style="background:rgba(15,23,42,0.88);color:#fef08a;border-color:rgba(251,191,36,0.4)">Computed contact |E| enhancement: --</div>
     <div style="margin-top:8px;display:flex;gap:12px;pointer-events:auto">
       <a class="cow-back" style="margin-top:0;color:#93c5fd" href="?mode=cow">Radar Cow</a>
       <a class="cow-back" style="margin-top:0;color:#93c5fd" href="?mode=cow5g">Cow Blocks 5G</a>
@@ -73,7 +74,7 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
 
   const panel = document.createElement('div');
   panel.className = 'cow-panel';
-  panel.style.background = 'rgba(18, 21, 29, 0.88)';
+  panel.style.background = 'rgba(18, 21, 29, 0.90)';
   panel.style.color = '#edf1f7';
   panel.style.borderColor = 'rgba(255,255,255,0.14)';
   panel.innerHTML = `
@@ -85,8 +86,12 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
       <button class="cow-btn" id="grapes-start" style="background:#16a34a;border-color:#22c55e;color:#fff">START</button>
       <button class="cow-btn" id="grapes-reset" style="background:rgba(255,255,255,0.08);border-color:rgba(255,255,255,0.16);color:#fff">RESET</button>
     </div>
+    <div class="cow-section">
+      <div class="cow-label" style="color:#cbd5e1"><span>Computed |E| Slice (Inferno)</span><span>Peak</span></div>
+      <div style="height:8px;border-radius:4px;background:linear-gradient(90deg,#0d0524,#730f6b,#e04724,#fcbe38,#fcfdeb)"></div>
+    </div>
     <label class="cow-toggle-row" style="color:#e2e8f0">
-      <span>2.45 GHz Slice Plane</span>
+      <span>Computed |E| Slice Plane</span>
       <input type="checkbox" id="grapes-slice-toggle" checked />
     </label>
     <div class="cow-section">
@@ -97,7 +102,7 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
       <input class="cow-slider" id="grapes-slice-slider" type="range" min="15" max="85" value="50" />
     </div>
     <div class="cow-stats" style="color:#94a3b8;border-top-color:rgba(255,255,255,0.1)">
-      <span id="grapes-grid">48×32×48 (3D FDTD)</span>
+      <span id="grapes-grid">84×56×56 (1.0 mm)</span>
       <span id="grapes-fps">-- FPS</span>
     </div>
   `;
@@ -105,8 +110,8 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
 
   const hint = document.createElement('div');
   hint.className = 'cow-hint';
-  hint.style.color = 'rgba(237,241,247,0.65)';
-  hint.textContent = 'Drag to orbit · Press START to ignite the Mie-resonance contact hot spot';
+  hint.style.color = 'rgba(237,241,247,0.68)';
+  hint.textContent = 'Drag to orbit · Slice & glow driven directly by 1.0 mm 3D FDTD |E| (no synthetic bloom)';
   container.append(hint);
 
   root.append(container);
@@ -123,12 +128,15 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
   window.addEventListener('resize', resize);
 
   const renderer = new GrapesRenderer(canvas);
-  const cam: CameraState = { yaw: 0.36, pitch: 0.28, dist: 0.135 };
+  const cam: CameraState = {
+    yaw: 0.34,
+    pitch: 0.24,
+    distance: 0.115,
+    target: [0, 0.012, 0],
+  };
 
   let running = !captureMode;
   let timerSec = 15.0;
-  let heat = 0;
-  let simTime = 0;
   let slicePos = 0.5;
   let showSlice = true;
 
@@ -139,9 +147,11 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
   const sliceSlider = panel.querySelector<HTMLInputElement>('#grapes-slice-slider')!;
   const sliceVal = panel.querySelector<HTMLElement>('#grapes-slice-val')!;
   const readoutEl = header.querySelector<HTMLElement>('#grapes-readout')!;
+  const gridEl = panel.querySelector<HTMLElement>('#grapes-grid')!;
   const fpsEl = panel.querySelector<HTMLElement>('#grapes-fps')!;
 
   const syncUi = () => {
+    const st = renderer.stats();
     timerEl.textContent = formatTimer(timerSec);
     timerEl.style.color = running ? '#fbbf24' : '#34d399';
     startBtn.textContent = running ? 'STOP' : 'START';
@@ -150,10 +160,12 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
     sliceToggle.checked = showSlice;
     sliceSlider.value = String(Math.round(slicePos * 100));
     sliceVal.textContent = `${Math.round(slicePos * 100)}%`;
+    gridEl.textContent = st.gridLabel;
 
-    const enhancement = 1.0 + heat * 15.8 + (running ? 0.6 * Math.sin(simTime * 11.0) : 0);
-    const status = enhancement > 12 ? 'plasma ignition!' : enhancement > 4 ? 'Mie focus building' : 'idle';
-    readoutEl.textContent = `Contact-point field enhancement: ${enhancement.toFixed(1)}× (${status})`;
+    const enh = st.contactEnhancement;
+    const intensity = enh * enh;
+    const status = enh >= 4.5 ? 'Mie contact hot spot!' : enh >= 2.0 ? 'Mie resonance building' : 'warming up';
+    readoutEl.textContent = `Computed contact |E| enhancement: ${enh.toFixed(1)}× (${intensity.toFixed(0)}× |E|² · ${status})`;
   };
 
   startBtn.addEventListener('click', () => {
@@ -166,8 +178,6 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
     renderer.reset();
     running = false;
     timerSec = 15.0;
-    heat = 0;
-    simTime = 0;
     syncUi();
   });
 
@@ -206,13 +216,18 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
     'wheel',
     (e) => {
       e.preventDefault();
-      cam.dist = Math.max(0.065, Math.min(0.24, cam.dist + e.deltaY * 0.0001));
+      cam.distance = Math.max(0.06, Math.min(0.22, cam.distance + e.deltaY * 0.0001));
     },
     { passive: false },
   );
 
+  // Pre-warm enough steps on interactive load so the Mie hot spot is visible within ~1 s
+  if (!captureMode) {
+    renderer.step(260);
+  }
+
   const renderOnce = () => {
-    renderer.render(canvas, cam, simTime, running, heat, slicePos, showSlice);
+    renderer.render(cam, slicePos, showSlice, running);
   };
 
   syncUi();
@@ -220,10 +235,7 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
 
   window.__grapes3d = {
     stepAndRender: async (steps: number) => {
-      if (steps > 0) {
-        renderer.step(steps);
-        simTime += steps * 0.02;
-      }
+      if (steps > 0) renderer.step(steps);
       syncUi();
       renderOnce();
       await new Promise((r) => requestAnimationFrame(r));
@@ -231,16 +243,16 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
     setCamera: (yaw: number, pitch: number, dist?: number) => {
       cam.yaw = yaw;
       cam.pitch = pitch;
-      if (dist !== undefined) cam.dist = dist;
+      if (dist !== undefined) cam.distance = dist;
     },
-    setState: (r: boolean, tSec: number, h: number, sPos?: number, sShow?: boolean) => {
+    setState: (r: boolean, tSec: number, sPos?: number, sShow?: boolean) => {
       running = r;
       timerSec = tSec;
-      heat = Math.max(0, Math.min(1, h));
       if (sPos !== undefined) slicePos = sPos;
       if (sShow !== undefined) showSlice = sShow;
       syncUi();
     },
+    getEnhancement: () => renderer.stats().contactEnhancement,
   };
 
   document.body.dataset.ready = '1';
@@ -262,16 +274,12 @@ export async function startGrapesApp(root: HTMLElement): Promise<void> {
 
     if (running) {
       renderer.step(2);
-      simTime += dtSec;
       timerSec = Math.max(0, timerSec - dtSec);
-      heat = Math.min(1, heat + dtSec * 0.55);
       if (timerSec <= 0) {
         running = false;
         playMicrowaveBeep();
       }
       syncUi();
-    } else {
-      heat = Math.max(0, heat - dtSec * 0.4);
     }
 
     renderOnce();
