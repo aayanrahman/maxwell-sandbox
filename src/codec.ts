@@ -46,7 +46,7 @@ export function parseScene(value: unknown): Scene {
       steerDeg: clamp(num(params.steerDeg) || 0, -80, 80),
       preset: typeof params.preset === 'string' ? params.preset : 'custom',
       simTime: Math.max(0, num(params.simTime) || 0),
-      gain: clamp(num(params.gain) || 1.35, 0.05, 20),
+      gain: clamp(num(params.gain) || 2.6, 0.05, 20),
     },
   };
 }

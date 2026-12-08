@@ -1,5 +1,5 @@
 import { decodeScene, encodeScene, normalizeTiming } from './codec';
-import { applyDemoTime, startDemo, type DemoHost } from './demo';
+import { DEMO_GAIN, applyDemoTime, startDemo, type DemoHost } from './demo';
 import { maskFromMaterials, rasterizePlanImage, type WallKind } from './floorplan';
 import {
   PRESETS,
@@ -90,6 +90,26 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
           scene.shapes.push({ kind: 'rect', material: 'air', x: slit.x, y: slit.y, w: slit.w, h: slit.h });
         }
       }
+    },
+    setGain(gain: number) {
+      scene.params.gain = gain;
+    },
+    setPen(nx: number, ny: number, on: boolean) {
+      ui.pen.hidden = !on;
+      if (!on) return;
+      ui.pen.style.left = `${nx * 100}%`;
+      ui.pen.style.top = `${ny * 100}%`;
+    },
+    sealDoor(u: number) {
+      const clamped = Math.max(0, Math.min(1, u));
+      const w = grid.width;
+      const h = grid.height;
+      const x = 0.398 * w;
+      const ww = Math.max(7, Math.round(0.052 * w));
+      const y0 = 0.325 * h;
+      const hh = Math.max(1, 0.22 * h * clamped);
+      backend.stampRect(x, y0, ww, hh, materialWord('pec'));
+      this.setPen((x + ww * 0.5) / w, (y0 + hh) / h, clamped > 0.02 && clamped < 0.992);
     },
     setView(mode: 'ez' | 'energy') {
       scene.params.view = mode;
@@ -443,6 +463,10 @@ async function initialScene(w: number, h: number): Promise<Scene> {
   if (search.get('demo') === '1') {
     const scene = presetWifi(w, h);
     scene.params.view = 'ez';
+    scene.params.stepsPerFrame = 1;
+    scene.params.gain = DEMO_GAIN;
+    const router = scene.sources[0];
+    if (router) router.amplitude = 1.85;
     return scene;
   }
   const hash = location.hash.startsWith('#s=') ? location.hash.slice(3) : '';
@@ -498,6 +522,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     <div class="stats"><strong class="fps">— fps</strong><div class="grid"></div></div>
     <div class="legend">dark = dead zone</div>
     <div id="ring" hidden></div>
+    <div id="pen" hidden></div>
     <div class="toolbar" role="toolbar" aria-label="Simulation controls">
       <select class="preset" aria-label="Preset"></select>
       <div class="group" role="group" aria-label="Brush">
@@ -558,6 +583,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     fps: root.querySelector<HTMLElement>('.fps')!,
     gridLabel: root.querySelector<HTMLElement>('.grid')!,
     ring: root.querySelector<HTMLElement>('#ring')!,
+    pen: root.querySelector<HTMLElement>('#pen')!,
     toast: root.querySelector<HTMLElement>('.toast')!,
   };
 }

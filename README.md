@@ -45,7 +45,7 @@ the corner readout is frames per second and the grid. laptops get 1024². a shor
 
 the page opens on **wi-fi**. the others are the same solver. the pcb bend is a 2D stand-in for a microstrip: the corner radiates, it is not a stackup.
 
-`?demo=1` is the 10-second clip. trace first, heat map at 2.4 s. any tap cancels it.
+`?demo=1` is the 10-second clip. bright rings leave the router, a crosshair seals the doorway, the wave stops at that new wall, then the heat map at 4.6 s leaves the far rooms dark. any tap cancels it.
 
 same queries on either host. production:
 
@@ -123,7 +123,7 @@ pages will not publish until the source is switched on once: **Settings → Page
 
 `npm test` (CPU, no GPU): Courant number 0.5. one leapfrog step matches the Yee stencil. PEC holds Ez at 0. a planar pulse moves within 2% of c. inside εr = 4 it moves within 2% of c/2. a pulse into the CPML reflects under 1%. the wi-fi plan round-trips through deflate and base64url, loss included.
 
-the clip and the stills were stepped on a virtual 60 Hz clock in Chrome (SwiftShader, `--enable-unsafe-webgpu`) and encoded with ffmpeg, so the software GPU's wall clock is not in the video. those frames are 640² with 8 leapfrog steps per simulated 1/60 s, which is why the apartment fills inside 10 seconds. `?selftest=1` prints the CPU figures and a 30-step GPU-vs-CPU compare into `#selftest`. `?capture=1` is the recorder hook (`scripts/capture.mjs`).
+the clip was re-cut brighter. it is 320², one leapfrog step per simulated 1/60 s, stepped on a virtual clock in Chrome (SwiftShader) and encoded with ffmpeg. frame 0 is a few bright rings. a crosshair then seals the doorway with metal, the wave stops there, and the heat map at 4.2 s leaves the far room dark. the square frame hides the toolbar and is zoomed slightly so the plan fills it. `?selftest=1` prints the CPU figures and a 30-step GPU-vs-CPU compare into `#selftest`. `?capture=1` is the recorder hook (`scripts/capture.mjs`).
 
 chrome 157, swiftshader, this machine:
 

@@ -18,7 +18,7 @@ const BASE = process.env.BASE ?? 'http://127.0.0.1:5173';
 const PORT = Number(process.env.CDP_PORT ?? 9222);
 const CHROME = process.env.CHROME ?? '/opt/google/chrome/chrome';
 const MODE = process.argv[2] ?? 'probe';
-const GRID = Number(process.env.GRID ?? 640);
+const GRID = Number(process.env.GRID ?? 320);
 
 const CHROME_ARGS = [
   '--no-sandbox',
@@ -294,7 +294,7 @@ function writePng(file, rgb, width, height) {
   ]);
 }
 
-async function grabComposite(page, file, width, height) {
+async function grabComposite(page, file, width, height, zoom = 1) {
   const packed = await page.eval(`(() => {
     const b64 = window.__maxwell.pixels();
     const [w, h] = (document.body.dataset.shot || '0x0').split('x').map(Number);
@@ -324,20 +324,34 @@ async function grabComposite(page, file, width, height) {
   const rgb = composite(screen, frame, fw, fh);
   const raw = `/tmp/maxwell-comp-${process.pid}.rgb`;
   writeFileSync(raw, rgb);
-  const scale = fw === width && fh === height ? [] : ['-vf', `scale=${width}:${height}:flags=lanczos`];
+  const vf = [];
+  if (zoom > 1.01) vf.push(`crop=iw/${zoom.toFixed(3)}:ih/${zoom.toFixed(3)}:(iw-ow)/2:(ih-oh)/2`);
+  if (fw !== width || fh !== height || zoom > 1.01) vf.push(`scale=${width}:${height}:flags=lanczos`);
   execFileSync('ffmpeg', [
     '-y', '-v', 'error',
     '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${fw}x${fh}`,
     '-i', raw,
-    ...scale,
+    ...(vf.length ? ['-vf', vf.join(',')] : []),
     file,
   ]);
 }
 
-async function recordDemo(page, { width, height, dir, frames = 300, ticksPerFrame = 2, warmFrames = 24 }) {
+async function recordDemo(page, {
+  width,
+  height,
+  dir,
+  frames = 300,
+  ticksPerFrame = 2,
+  warmFrames = 55,
+  tight = false,
+  zoom = 1,
+  grid = GRID,
+  steps = 1,
+}) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  await openSim(page, `?demo=1&capture=1&grid=${GRID}&steps=8`, width, height);
+  await openSim(page, `?demo=1&capture=1&grid=${grid}&steps=${steps}`, width, height);
+  if (tight) await page.eval(`document.body.dataset.tight = '1'`);
   const tWarm = Date.now();
   await warm(page, warmFrames);
   console.log(`warm ${warmFrames} frames in ${((Date.now() - tWarm) / 1000).toFixed(1)}s`);
@@ -345,7 +359,7 @@ async function recordDemo(page, { width, height, dir, frames = 300, ticksPerFram
   for (let i = 0; i < frames; i++) {
     const info = await tick(page, ticksPerFrame);
     const file = `${dir}/f${String(i).padStart(4, '0')}.png`;
-    await grabComposite(page, file, width, height);
+    await grabComposite(page, file, width, height, zoom);
     if (i === 0 || i === 30 || i === 89 || i === frames - 1) {
       const stats = pngStats(file);
       console.log(`frame ${i} t=${info?.t?.toFixed?.(2)} view=${info?.view} hot=${stats.hot.toFixed(3)} g=${stats.g.toFixed(1)}`);
@@ -383,7 +397,7 @@ function encodeMp4(dir, out, fps = 30) {
 function encodeGif(mp4, out) {
   execFileSync('ffmpeg', [
     '-y', '-v', 'error', '-i', mp4,
-    '-vf', 'fps=10,scale=540:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff:max_colors=128[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3',
+    '-vf', 'fps=8,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff:max_colors=64[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4',
     out,
   ], { stdio: 'inherit' });
   console.log(`${out} ${(statSync(out).size / 1e6).toFixed(2)} MB`);
@@ -533,7 +547,21 @@ async function main() {
   await waitCdp(PORT);
   const page = await connect(PORT);
 
-  if (MODE === 'probe') {
+  if (MODE === 'spot') {
+    mkdirSync('/tmp/maxwell-spot', { recursive: true });
+    await openSim(page, `?demo=1&capture=1&grid=${GRID}&steps=1`, 1080, 1080);
+    await page.eval(`document.body.dataset.tight = '1'`);
+    await warm(page, 55);
+    const marks = [0, 30, 60, 90, 150, 240];
+    let prev = 0;
+    for (const frame of marks) {
+      if (frame > prev) await tick(page, (frame - prev) * 2);
+      const file = `/tmp/maxwell-spot/t${String(frame / 30).padStart(2, '0')}.png`;
+      await grabComposite(page, file, 1080, 1080, 1.15);
+      console.log(file, pngStats(file));
+      prev = frame;
+    }
+  } else if (MODE === 'probe') {
     await openSim(page, `?demo=1&capture=1&grid=${GRID}&steps=8`, 1080, 1080);
     mkdirSync('/tmp/maxwell-probe', { recursive: true });
     await warm(page, 0);
@@ -564,7 +592,7 @@ async function main() {
     mkdirSync('media', { recursive: true });
     const which = process.env.WHICH ?? 'square';
     if (which === 'square' || which === 'both') {
-      await recordDemo(page, { width: 1080, height: 1080, dir: '/tmp/maxwell-sq' });
+      await recordDemo(page, { width: 1080, height: 1080, dir: '/tmp/maxwell-sq', tight: true, zoom: 1.15 });
       encodeMp4('/tmp/maxwell-sq', 'media/demo-1080.mp4');
       encodeGif('media/demo-1080.mp4', 'media/hero.gif');
     }
@@ -577,7 +605,7 @@ async function main() {
     await auditNoGpu();
   } else if (MODE === 'all') {
     mkdirSync('media', { recursive: true });
-    await recordDemo(page, { width: 1080, height: 1080, dir: '/tmp/maxwell-sq' });
+    await recordDemo(page, { width: 1080, height: 1080, dir: '/tmp/maxwell-sq', tight: true, zoom: 1.15 });
     encodeMp4('/tmp/maxwell-sq', 'media/demo-1080.mp4');
     encodeGif('media/demo-1080.mp4', 'media/hero.gif');
     await recordDemo(page, { width: 1920, height: 1080, dir: '/tmp/maxwell-wide' });

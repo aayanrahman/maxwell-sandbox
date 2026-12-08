@@ -43,7 +43,7 @@ export const LINE_HIT = 0.71;
 
 export const DEFAULT_CELLS_PER_LAMBDA = 32;
 export const DEFAULT_STEPS_PER_FRAME = 4;
-export const DEFAULT_GAIN = 1.35;
+export const DEFAULT_GAIN = 2.6;
 export const DEFAULT_EPS = 4;
 
 /** ω such that the vacuum wavelength is `cellsPerLambda` cells. */

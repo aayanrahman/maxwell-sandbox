@@ -274,8 +274,12 @@ fn sample_persist(x: i32, y: i32) -> f32 {
 }
 
 fn phosphor(hot: f32) -> vec3f {
-  let core = hot * hot;
-  return vec3f(0.04 * hot + 0.25 * core, 0.62 * hot + 0.9 * core, 0.1 * hot + 0.28 * core);
+  // Green only. A short shoulder so a real wavefront reads bright at feed size,
+  // while hot = 0 stays black.
+  let h = clamp(hot, 0.0, 1.0);
+  let g = 1.0 - exp(-h * 3.1);
+  let core = h * h;
+  return vec3f(0.16 * core, g, 0.05 * core);
 }
 
 fn is_edge(x: i32, y: i32, kind: u32) -> f32 {
@@ -302,7 +306,9 @@ fn fs(in: VsOut) -> @location(0) vec4f {
   var hot: f32;
   if (params.view_mode == 1u) {
     // Running |Ez|^2. Dark cells are the dead zones.
-    hot = 1.0 - exp(-trail * params.gain * 18.0);
+    // Squared so a real path saturates and a leak stays black.
+    let lit = trail * params.gain;
+    hot = 1.0 - exp(-lit * lit * 70.0);
   } else {
     hot = 1.0 - exp(-(amp + trail * params.gain * 4.0));
   }
@@ -311,13 +317,13 @@ fn fs(in: VsOut) -> @location(0) vec4f {
 
   if (params.show_mat != 0u && kind == 1u) {
     let edge = is_edge(x, y, 1u);
-    color = vec3f(0.02, 0.16, 0.05) + vec3f(0.25, 0.85, 0.35) * edge;
+    color = vec3f(0.04, 0.28, 0.07) + vec3f(0.35, 0.95, 0.28) * edge;
   } else if (params.show_mat != 0u && kind == 2u) {
     let sig = f32((word >> 24u) & 0xFFu) / 200.0;
     if (sig > 0.0) {
       let edge = is_edge(x, y, 2u);
-      let ink = vec3f(0.015, 0.09 + sig * 0.25, 0.03) + vec3f(0.12, 0.45, 0.16) * edge;
-      color = mix(color, ink, 0.72);
+      let ink = vec3f(0.03, 0.22 + sig * 0.15, 0.05) + vec3f(0.28, 0.95, 0.22) * edge;
+      color = mix(color, ink, 0.88);
     }
   }
 
