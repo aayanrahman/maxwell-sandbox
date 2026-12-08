@@ -32,6 +32,15 @@ if (params.get('mode') === 'cow') {
       pre.textContent = err instanceof Error ? err.message : String(err);
       root.append(pre);
     });
+} else if (params.get('mode') === 'cow5g') {
+  import('./cow3d/cow5gApp')
+    .then(({ startCow5gApp }) => startCow5gApp(root))
+    .catch((err) => {
+      console.error(err);
+      const pre = document.createElement('pre');
+      pre.textContent = err instanceof Error ? err.message : String(err);
+      root.append(pre);
+    });
 } else if (params.get('selftest') === '1') {
   canvas.dataset.grid = String(chooseGridSize(location.search, 'webgpu'));
   runSelfTest(canvas).catch((err) => {

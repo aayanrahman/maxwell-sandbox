@@ -3,6 +3,7 @@ import { DEFAULT_DX, DEFAULT_NX, DEFAULT_NY, DEFAULT_NZ, makeGridSpec } from '..
 import { voxelizeCowScene } from '../src/cow3d/cowModel';
 import { CpuCowFdtd } from '../src/cow3d/cpuSolver';
 import { CpuGrapesFdtd, makeGrapeGridSpec, voxelizeGrapesScene } from '../src/cow3d/grapesSim';
+import { Cow5gFdtd2D } from '../src/cow3d/cow5gSim';
 
 describe('cow3d voxelizer', () => {
   it('marks full-size ~2.4 m cow cells at default 4 cm resolution', () => {
@@ -78,5 +79,27 @@ describe('cow3d microwave grapes scene (Khattak et al., PNAS 2019)', () => {
     expect(m1.totalE2).toBeGreaterThan(1.0);
     expect(m2.contactEMag).toBeGreaterThan(0);
     expect(m2.totalE2).toBeLessThan(m1.totalE2 * 20 + 1e4);
+  });
+});
+
+describe('cow3d 3.5 GHz "cow blocks 5G" 2D FDTD scene', () => {
+  it('casts a measurable radio shadow at the phone when the cow is present vs absent', () => {
+    const withCow = new Cow5gFdtd2D(240, 150, 0.015);
+    const noCow = new Cow5gFdtd2D(240, 150, 0.015);
+    noCow.setCowPresent(false);
+
+    withCow.step(650);
+    noCow.step(650);
+
+    const mCow = withCow.metrics();
+    const mClear = noCow.metrics();
+
+    expect(mCow.finite).toBe(true);
+    expect(mClear.finite).toBe(true);
+    expect(mCow.cowCells).toBeGreaterThan(2_000);
+    expect(mClear.phonePower).toBeGreaterThan(0);
+    // Cow must noticeably attenuate the 3.5 GHz signal at the phone (at least 3 dB drop)
+    const dropDb = 10 * Math.log10(mCow.phonePower / mClear.phonePower);
+    expect(dropDb).toBeLessThan(-3.0);
   });
 });
