@@ -33,7 +33,10 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     <h1 class="cow-title">How Electromagnetic Is a Cow?</h1>
     <p class="cow-subtitle">150 MHz 3D FDTD (λ = 2.00 m) · 2.4 m full-size cow · Spherical cow approximation not required.</p>
     <div class="cow-rcs" id="cow-rcs">Cow RCS: 2.6 m² (+4.2 dBsm) · F-22: 0.0001 m² · Aspect: 36°</div>
-    <a class="cow-back" href="./">← Back to 2D Maxwell Sandbox</a>
+    <div style="margin-top:8px;display:flex;gap:12px;pointer-events:auto">
+      <a class="cow-back" style="margin-top:0" href="?mode=grapes">Switch to Microwave Grapes →</a>
+      <a class="cow-back" style="margin-top:0" href="./">← 2D Sandbox</a>
+    </div>
   `;
   container.append(header);
 
