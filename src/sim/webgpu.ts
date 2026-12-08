@@ -619,6 +619,8 @@ export class WebGPUBackend implements MaxwellBackend {
     this.paramU[11] = this.view.cmap ?? (this.view.mode === 'energy' ? 0 : 2);
     this.paramF[12] = this.view.lo ?? -32;
     this.paramF[13] = this.view.hi ?? (this.view.mode === 'energy' ? -6 : 0.25);
+    this.paramF[14] = this.view.smoothRadius ?? 0;
+    this.paramU[15] = 0;
     this.device.queue.writeBuffer(this.paramBuf, 0, this.paramData);
   }
 }

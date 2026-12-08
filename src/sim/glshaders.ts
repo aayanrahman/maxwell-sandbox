@@ -229,6 +229,7 @@ uniform float uTime;
 uniform int uCmap;
 uniform float uLo;
 uniform float uHi;
+uniform float uSmoothRadius;
 
 in vec2 vUv;
 out vec4 outColor;
@@ -249,6 +250,43 @@ float samplePersist(int x, int y) {
   int xx = clamp(x, 0, uWidth - 1);
   int yy = clamp(y, 0, uHeight - 1);
   return texelFetch(uPersist, ivec2(xx, yy), 0).r;
+}
+
+float sampleEnergySmooth(int x, int y, float radius) {
+  float center = samplePersist(x, y);
+  if (radius < 0.75) return center;
+  vec2 dirs[12] = vec2[12](
+    vec2( 1.000000,  0.000000),
+    vec2( 0.866025,  0.500000),
+    vec2( 0.500000,  0.866025),
+    vec2( 0.000000,  1.000000),
+    vec2(-0.500000,  0.866025),
+    vec2(-0.866025,  0.500000),
+    vec2(-1.000000,  0.000000),
+    vec2(-0.866025, -0.500000),
+    vec2(-0.500000, -0.866025),
+    vec2( 0.000000, -1.000000),
+    vec2( 0.500000, -0.866025),
+    vec2( 0.866025, -0.500000)
+  );
+  float dr = radius * 0.25;
+  float fx = float(x);
+  float fy = float(y);
+  float sum = center * 0.5;
+  float wsum = 0.5;
+  for (int d = 0; d < 12; d++) {
+    vec2 dir = dirs[d];
+    for (int k = 1; k <= 4; k++) {
+      float mid = float(k) - 0.5;
+      float r = mid * dr;
+      int sx = int(floor(fx + dir.x * r + 0.5));
+      int sy = int(floor(fy + dir.y * r + 0.5));
+      if ((sampleMat(sx, sy) & 0xFFu) != 0u) break;
+      sum += samplePersist(sx, sy) * mid;
+      wsum += mid;
+    }
+  }
+  return sum / wsum;
 }
 
 ${GLSL_CMAP}
@@ -281,7 +319,8 @@ void main() {
 
   vec3 color;
   if (uView == 1) {
-    float db = log(max(trail, 1e-20)) * 4.342944819;
+    float avg = (uSmoothRadius >= 0.75 && kind == 0u) ? sampleEnergySmooth(x, y, uSmoothRadius) : trail;
+    float db = log(max(avg, 1e-20)) * 4.342944819;
     float span = max(uHi - uLo, 1e-3);
     float t = clamp((db - uLo) / span, 0.0, 1.0);
     color = uCmap == 1 ? cmapTurbo(t) : cmapInferno(t);
