@@ -149,7 +149,96 @@ export class CpuSim {
     this.time += this.dt;
   }
 
-  private inject(t: number) {
+  /**
+   * Run the leapfrog backward one step.
+   * Undo the source that was added at the current time, invert the E update,
+   * then invert the H update. In lossless cells (σ = 0, outside the CPML,
+   * where the auxiliary ψ stays 0) this is the exact inverse of stepOnce.
+   * CPML is not time-reversible: energy that entered the absorber does not
+   * come back, and ψ is left alone. This is the backward update, not a tape.
+   */
+  stepBackward(n = 1) {
+    for (let s = 0; s < n; s++) this.stepBackwardOnce();
+  }
+
+  private stepBackwardOnce() {
+    if (this.time < this.dt * 0.5) {
+      this.time = 0;
+      return;
+    }
+    this.inject(this.time, -1);
+    this.reverseE();
+    this.reverseH();
+    this.time -= this.dt;
+    if (this.time < this.dt * 0.5) this.time = 0;
+  }
+
+  /** Inverse of stepE in lossless media. Does not touch CPML auxiliaries. */
+  private reverseE() {
+    const w = this.width;
+    const h = this.height;
+    const yOff = w;
+    const j0 = this.periodicY ? 0 : 1;
+    const j1 = this.periodicY ? h : h - 1;
+
+    for (let j = j0; j < j1; j++) {
+      const nodeY = pmlNode(this.pml, yOff, j);
+      const jm = this.periodicY ? (j - 1 + h) % h : j - 1;
+      for (let i = 1; i < w - 1; i++) {
+        const nodeX = pmlNode(this.pml, 0, i);
+        const id = this.idx(i, j);
+        const { ca, cb } = caCb(this.material[id], this.dt);
+        const dHy = this.hy[id] - this.hy[this.idx(i - 1, j)];
+        const dHx = this.hx[id] - this.hx[this.idx(i, jm)];
+        const curl = dHy * nodeX.invK - dHx * nodeY.invK;
+        let ez = this.ez[id];
+        if (ca === 0) ez = 0;
+        else ez = (ez - cb * curl) / ca;
+        this.ez[id] = ez;
+      }
+    }
+
+    for (let i = 0; i < w; i++) {
+      if (!this.periodicY) {
+        this.ez[this.idx(i, 0)] = 0;
+        this.ez[this.idx(i, h - 1)] = 0;
+      }
+    }
+    for (let j = 0; j < h; j++) {
+      this.ez[this.idx(0, j)] = 0;
+      this.ez[this.idx(w - 1, j)] = 0;
+    }
+  }
+
+  /** Inverse of stepH in lossless media. Does not touch CPML auxiliaries. */
+  private reverseH() {
+    const w = this.width;
+    const h = this.height;
+    const db = this.dt / MU;
+    const yOff = w;
+
+    const yMax = this.periodicY ? h : h - 1;
+    for (let j = 0; j < yMax; j++) {
+      const jn = this.periodicY ? (j + 1) % h : j + 1;
+      const face = pmlFace(this.pml, yOff, j);
+      for (let i = 0; i < w; i++) {
+        const id = this.idx(i, j);
+        const dEz = this.ez[this.idx(i, jn)] - this.ez[id];
+        this.hx[id] = this.hx[id] + db * (dEz * face.invK);
+      }
+    }
+
+    for (let j = 0; j < h; j++) {
+      for (let i = 0; i < w - 1; i++) {
+        const face = pmlFace(this.pml, 0, i);
+        const id = this.idx(i, j);
+        const dEz = this.ez[this.idx(i + 1, j)] - this.ez[id];
+        this.hy[id] = this.hy[id] - db * (dEz * face.invK);
+      }
+    }
+  }
+
+  private inject(t: number, sign = 1) {
     const w = this.width;
     const h = this.height;
     for (const src of this.sources) {
@@ -163,13 +252,13 @@ export class CpuSim {
         for (let j = Math.max(0, y0); j <= Math.min(h - 1, y1); j++) {
           for (let i = Math.max(0, x0); i <= Math.min(w - 1, x1); i++) {
             if (distToSeg(i, j, src.x, src.y, src.x2, src.y2) > LINE_HIT) continue;
-            this.addSource(i, j, src.amplitude * wave);
+            this.addSource(i, j, sign * src.amplitude * wave);
           }
         }
       } else {
         const i = Math.round(src.x);
         const j = Math.round(src.y);
-        if (i >= 0 && j >= 0 && i < w && j < h) this.addSource(i, j, src.amplitude * wave);
+        if (i >= 0 && j >= 0 && i < w && j < h) this.addSource(i, j, sign * src.amplitude * wave);
       }
     }
   }

@@ -46,6 +46,8 @@ export class WebGPUBackend implements MaxwellBackend {
 
   private readonly hPipeline: GPUComputePipeline;
   private readonly ePipeline: GPUComputePipeline;
+  private readonly revHPipeline: GPUComputePipeline;
+  private readonly revEPipeline: GPUComputePipeline;
   private readonly pPipeline: GPUComputePipeline;
   private readonly renderPipeline: GPURenderPipeline;
   private readonly bg0: GPUBindGroup;
@@ -66,6 +68,8 @@ export class WebGPUBackend implements MaxwellBackend {
     pipelines: {
       h: GPUComputePipeline;
       e: GPUComputePipeline;
+      revH: GPUComputePipeline;
+      revE: GPUComputePipeline;
       p: GPUComputePipeline;
       render: GPURenderPipeline;
       bg0: GPUBindGroup;
@@ -107,6 +111,8 @@ export class WebGPUBackend implements MaxwellBackend {
     this.persistBuf = buffers.persist;
     this.hPipeline = pipelines.h;
     this.ePipeline = pipelines.e;
+    this.revHPipeline = pipelines.revH;
+    this.revEPipeline = pipelines.revE;
     this.pPipeline = pipelines.p;
     this.renderPipeline = pipelines.render;
     this.bg0 = pipelines.bg0;
@@ -262,6 +268,16 @@ export class WebGPUBackend implements MaxwellBackend {
       layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupEmpty, groupE] }),
       compute: { module, entryPoint: 'update_e' },
     });
+    const revHPipeline = await device.createComputePipelineAsync({
+      label: 'reverse-h',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupH] }),
+      compute: { module, entryPoint: 'reverse_h' },
+    });
+    const revEPipeline = await device.createComputePipelineAsync({
+      label: 'reverse-e',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [group0, groupEmpty, groupE] }),
+      compute: { module, entryPoint: 'reverse_e' },
+    });
     const pPipeline = await device.createComputePipelineAsync({
       label: 'persist',
       layout: device.createPipelineLayout({ bindGroupLayouts: [groupP] }),
@@ -281,7 +297,20 @@ export class WebGPUBackend implements MaxwellBackend {
       format,
       canvas,
       grid,
-      { h: hPipeline, e: ePipeline, p: pPipeline, render: renderPipeline, bg0, bgH, bgEmpty, bgE, bgP, bgRender },
+      {
+        h: hPipeline,
+        e: ePipeline,
+        revH: revHPipeline,
+        revE: revEPipeline,
+        p: pPipeline,
+        render: renderPipeline,
+        bg0,
+        bgH,
+        bgEmpty,
+        bgE,
+        bgP,
+        bgRender,
+      },
       { param: paramBuf, pml: pmlBuf, ez: ezBuf, hx: hxBuf, hy: hyBuf, psiH: psiHBuf, psiE: psiEBuf, mat: matBuf, src: srcBuf, persist: persistBuf },
     );
   }
@@ -358,6 +387,39 @@ export class WebGPUBackend implements MaxwellBackend {
       pass.dispatchWorkgroups(this.wgx, this.wgy);
       pass.end();
       this.device.queue.submit([enc.finish()]);
+    }
+  }
+
+  /**
+   * Backward leapfrog. Subtract the source at the current time, invert E, invert H.
+   * Exact while the wave is in lossless air, glass, or metal. The CPML is not undone.
+   */
+  stepBackward(n: number) {
+    if (this.disposed || n <= 0) return;
+    for (let i = 0; i < n; i++) {
+      if (this.time < this.dt * 0.5) {
+        this.time = 0;
+        return;
+      }
+      this.writeParams();
+      const enc = this.device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(this.revEPipeline);
+      pass.setBindGroup(0, this.bg0);
+      pass.setBindGroup(1, this.bgEmpty);
+      pass.setBindGroup(2, this.bgE);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.setPipeline(this.revHPipeline);
+      pass.setBindGroup(0, this.bg0);
+      pass.setBindGroup(1, this.bgH);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.setPipeline(this.pPipeline);
+      pass.setBindGroup(0, this.bgP);
+      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      pass.end();
+      this.device.queue.submit([enc.finish()]);
+      this.time -= this.dt;
+      if (this.time < this.dt * 0.5) this.time = 0;
     }
   }
 

@@ -7,6 +7,7 @@ import {
   pmlFor,
   presetBlurb,
   presetById,
+  presetText,
   presetWifi,
   rasterize,
   slitRects,
@@ -118,7 +119,11 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     ui.view.textContent = scene.params.view === 'energy' ? 'heat' : 'trace';
     ui.view.setAttribute('aria-pressed', scene.params.view === 'energy' ? 'true' : 'false');
     ui.blurb.textContent = presetBlurb(scene.params.preset);
+    ui.sub.textContent = scene.params.preset === 'text' ? 'type a name. copy the link.' : 'where does your wi-fi die?';
+    ui.legend.textContent = scene.params.preset === 'text' ? 'the shadow is the name' : 'dark = dead zone';
     ui.steerWrap.hidden = scene.params.preset !== 'phased-array';
+    ui.nameWrap.hidden = scene.params.preset !== 'text';
+    if (document.activeElement !== ui.name) ui.name.value = scene.params.text ?? '';
     scheduleHash();
   };
 
@@ -128,7 +133,15 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       scene.params.simTime = backend.time;
       encodeScene(scene)
         .then((payload) => {
-          history.replaceState(null, '', shareHref(payload));
+          const url = new URL(shareHref(payload));
+          if (scene.params.preset === 'text') {
+            url.searchParams.set('preset', 'text');
+            url.searchParams.set('t', scene.params.text ?? '');
+          } else {
+            url.searchParams.delete('t');
+            if (url.searchParams.get('preset') === 'text') url.searchParams.delete('preset');
+          }
+          history.replaceState(null, '', url.href);
         })
         .catch(() => {});
     }, 280);
@@ -324,6 +337,43 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     applyScene(true);
   });
 
+  let textTimer = 0;
+  const commitText = () => {
+    const typed = ui.name.value;
+    const next = presetText(grid.width, grid.height, typed, true);
+    const sanitized = next.params.text ?? '';
+    const same = scene.params.preset === 'text' && sanitized === (scene.params.text ?? '');
+    if (ui.name.value !== sanitized) {
+      const pos = ui.name.selectionStart ?? sanitized.length;
+      ui.name.value = sanitized;
+      if (document.activeElement === ui.name) ui.name.setSelectionRange(Math.min(pos, sanitized.length), Math.min(pos, sanitized.length));
+    }
+    if (same) return;
+    if (typed.length > sanitized.length + 1) toast(ui, 'trimmed to fit');
+    if (scene.params.preset === 'text') {
+      next.params.cellsPerLambda = scene.params.cellsPerLambda;
+      next.params.epsR = scene.params.epsR;
+      next.params.stepsPerFrame = scene.params.stepsPerFrame;
+      next.params.view = scene.params.view;
+      next.params.gain = scene.params.gain;
+      next.params.steerDeg = scene.params.steerDeg;
+    }
+    scene = next;
+    applyScene(true);
+  };
+  ui.name.addEventListener('input', () => {
+    window.clearTimeout(textTimer);
+    textTimer = window.setTimeout(commitText, 160);
+  });
+  ui.name.addEventListener('change', commitText);
+  ui.name.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    window.clearTimeout(textTimer);
+    commitText();
+    ui.name.blur();
+  });
+
   ui.freq.addEventListener('input', () => {
     scene.params.cellsPerLambda = Number(ui.freq.value);
     ui.freqLabel.textContent = `${Math.round(scene.params.cellsPerLambda)} / λ`;
@@ -347,6 +397,15 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     paused = !paused;
     ui.pause.textContent = paused ? 'Play' : 'Pause';
     ui.pause.setAttribute('aria-pressed', paused ? 'true' : 'false');
+  });
+  let reverse = false;
+  ui.rewind.hidden = typeof backend.stepBackward !== 'function';
+  ui.rewind.addEventListener('click', () => {
+    if (!backend.stepBackward) return;
+    reverse = !reverse;
+    ui.rewind.textContent = reverse ? 'forward' : 'rewind';
+    ui.rewind.setAttribute('aria-pressed', reverse ? 'true' : 'false');
+    toast(ui, reverse ? 'rewind. lossless only' : 'forward');
   });
   ui.clear.addEventListener('click', () => {
     backend.resetFields();
@@ -397,6 +456,17 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     }
   });
   window.addEventListener('resize', () => backend.resize());
+  const vv = window.visualViewport;
+  if (vv) {
+    const liftToolbar = () => {
+      const overlap = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      ui.toolbar.style.transform = overlap > 0 ? `translateY(-${Math.round(overlap)}px)` : '';
+    };
+    vv.addEventListener('resize', liftToolbar);
+    vv.addEventListener('scroll', liftToolbar);
+    ui.name.addEventListener('focus', () => window.setTimeout(liftToolbar, 60));
+    ui.name.addEventListener('blur', () => window.setTimeout(liftToolbar, 60));
+  }
 
   applyScene(true);
   ui.gridLabel.textContent = `${grid.width}²`;
@@ -415,7 +485,19 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       ui.fps.textContent = `${fps.toFixed(0)} fps`;
       document.body.dataset.fps = fps.toFixed(1);
     }
-    if (!paused) backend.step(scene.params.stepsPerFrame);
+    if (!paused) {
+      const n = scene.params.stepsPerFrame;
+      if (reverse && backend.stepBackward) {
+        const before = backend.time;
+        backend.stepBackward(n);
+        if (before > 0 && backend.time === 0) {
+          reverse = false;
+          ui.rewind.textContent = 'rewind';
+          ui.rewind.setAttribute('aria-pressed', 'false');
+          toast(ui, 'back at the start');
+        }
+      } else backend.step(n);
+    }
     backend.render({
       mode: scene.params.view,
       gain: scene.params.gain ?? DEFAULT_GAIN,
@@ -447,6 +529,7 @@ async function initialScene(w: number, h: number): Promise<Scene> {
     }
   }
   const preset = search.get('preset') ?? 'wifi';
+  if (preset === 'text') return presetText(w, h, search.get('t'));
   return presetById(preset, w, h);
 }
 
@@ -491,6 +574,9 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     <div id="ring" hidden></div>
     <div class="toolbar" role="toolbar" aria-label="Simulation controls">
       <select class="preset" aria-label="Preset"></select>
+      <label class="name-wrap" hidden>name
+        <input class="name" type="text" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="18" placeholder="type a name" aria-label="Name to diffract" />
+      </label>
       <div class="group" role="group" aria-label="Brush">
         <button class="tool" data-tool="air" type="button">air</button>
         <button class="tool" data-tool="pec" type="button">metal</button>
@@ -516,6 +602,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
       <input class="plan-file" type="file" accept="image/*" hidden />
       <button class="act view" type="button" aria-pressed="true">heat</button>
       <button class="act pause" type="button" aria-pressed="false">pause</button>
+      <button class="act rewind" type="button" aria-pressed="false">rewind</button>
       <button class="act clear" type="button">clear</button>
       <button class="copy" type="button">copy link</button>
     </div>
@@ -546,6 +633,12 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     plan: root.querySelector<HTMLButtonElement>('.plan')!,
     planFile: root.querySelector<HTMLInputElement>('.plan-file')!,
     blurb: root.querySelector<HTMLElement>('.blurb')!,
+    sub: root.querySelector<HTMLElement>('.sub')!,
+    legend: root.querySelector<HTMLElement>('.legend')!,
+    nameWrap: root.querySelector<HTMLElement>('.name-wrap')!,
+    name: root.querySelector<HTMLInputElement>('.name')!,
+    rewind: root.querySelector<HTMLButtonElement>('.rewind')!,
+    toolbar: root.querySelector<HTMLElement>('.toolbar')!,
     fps: root.querySelector<HTMLElement>('.fps')!,
     gridLabel: root.querySelector<HTMLElement>('.grid')!,
     ring: root.querySelector<HTMLElement>('#ring')!,

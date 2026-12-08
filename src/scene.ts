@@ -14,6 +14,7 @@ import {
   packMaterial,
 } from './sim/constants';
 import { base64urlDecode } from './codec';
+import { layoutText, TEXT_LAMBDA } from './glyph';
 import { paintDisk, paintPolyline, paintRect } from './sim/paint';
 import type { SourceSpec } from './sim/types';
 
@@ -61,6 +62,11 @@ export interface SceneParams {
   preset: string;
   simTime?: number;
   gain?: number;
+  /**
+   * Name cut through the metal wall when preset is `text`.
+   * Copy link stores this in the hash; `?preset=text&t=` is the same string.
+   */
+  text?: string;
 }
 
 export interface Scene {
@@ -427,12 +433,54 @@ export function presetWifi(w: number, h: number): Scene {
   };
 }
 
+/**
+ * Typed text as solid PEC letters, plane wave from above.
+ * In this 2D grid a slit is only a 1D exit profile, and a stroke along the
+ * beam is a cutoff tunnel, so the letter never lights up. Metal letters
+ * leave a shadow you can read and an edge wave that depends on the name.
+ * `raw == null` uses the default name. Pass `allowEmpty` for a bare wave.
+ */
+export function presetText(w: number, h: number, raw?: string | null, allowEmpty = false): Scene {
+  const pml = pmlFor(Math.min(w, h));
+  const layout = layoutText({ raw, width: w, height: h, pml, allowEmpty });
+  const shapes: Shape[] = layout.blocks.map(
+    (block): Shape => ({ kind: 'rect', material: 'pec', x: block.x, y: block.y, w: block.w, h: block.h }),
+  );
+  return {
+    version: 1,
+    grid: { width: w, height: h },
+    shapes,
+    sources: [
+      {
+        kind: 'line',
+        x: layout.source.x,
+        y: layout.source.y,
+        x2: layout.source.x2,
+        y2: layout.source.y2,
+        amplitude: 0.055,
+      },
+    ],
+    params: baseParams('text', {
+      cellsPerLambda: TEXT_LAMBDA,
+      view: 'ez',
+      gain: 1.7,
+      text: layout.text,
+    }),
+  };
+}
+
 export const PRESETS: { id: string; label: string; blurb: string; build: (w: number, h: number) => Scene }[] = [
   {
     id: 'wifi',
     label: 'wi-fi',
     blurb: '2.4 GHz router. dark rooms are dead zones. 16 cells = 12.5 cm.',
     build: presetWifi,
+  },
+  {
+    id: 'text',
+    label: 'text',
+    blurb: 'type a name. metal letters. the wave wraps them.',
+    build: presetText,
   },
   {
     id: 'double-slit',

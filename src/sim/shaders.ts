@@ -197,6 +197,72 @@ fn update_e(@builtin(global_invocation_id) gid: vec3u) {
   }
   ez[id] = value;
 }
+
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn reverse_h(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= params.width || y >= params.height) {
+    return;
+  }
+  let id = at(x, y);
+  // Sign-flipped curl. ψ is not updated: outside the CPML it is already 0,
+  // and inside the absorber the step is not the true inverse.
+  if (y + 1u < params.height) {
+    let face = pml_face_y(y);
+    let d_ez = ez_ro[at(x, y + 1u)] - ez_ro[id];
+    hx[id] = hx[id] + params.db * (d_ez * face.z);
+  }
+  if (x + 1u < params.width) {
+    let face = pml_face_x(x);
+    let d_ez = ez_ro[at(x + 1u, y)] - ez_ro[id];
+    hy[id] = hy[id] - params.db * (d_ez * face.z);
+  }
+}
+
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn reverse_e(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= params.width || y >= params.height) {
+    return;
+  }
+  let id = at(x, y);
+  let border = x == 0u || y == 0u || x + 1u == params.width || y + 1u == params.height;
+  var value = 0.0;
+  if (!border) {
+    let word = material[id];
+    let kind = word & 0xFFu;
+    var current = ez[id];
+    if (kind != 1u) {
+      let fx = f32(x);
+      let fy = f32(y);
+      for (var s = 0u; s < params.n_sources; s = s + 1u) {
+        let src = sources[s];
+        let wave = waveform(src, params.time);
+        if (src.kind == 2u) {
+          if (dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT}) {
+            current = current - src.amp * wave;
+          }
+        } else {
+          if (i32(x) == nearest_cell(src.x) && i32(y) == nearest_cell(src.y)) {
+            current = current - src.amp * wave;
+          }
+        }
+      }
+      let coeff = ca_cb(word);
+      let node_x = pml_node_x(x);
+      let node_y = pml_node_y(y);
+      let d_hy = hy_ro[id] - hy_ro[at(x - 1u, y)];
+      let d_hx = hx_ro[id] - hx_ro[at(x, y - 1u)];
+      let curl = d_hy * node_x.z - d_hx * node_y.z;
+      if (coeff.x > 1e-5) {
+        value = (current - coeff.y * curl) / coeff.x;
+      }
+    }
+  }
+  ez[id] = value;
+}
 `;
 
 /** Fullscreen colormap. Reads Ez and materials as read-only storage (fragment stage). */
