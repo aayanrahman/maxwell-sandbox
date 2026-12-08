@@ -156,37 +156,71 @@ async function main() {
     if (!ready?.hasHook) throw new Error('Cow3D app did not become ready');
     console.log('Ready:', ready);
 
-    const TOTAL_FRAMES = 150; // 5.0 seconds at 30 fps
+    const TOTAL_FRAMES = 180; // 6.0 seconds at 30 fps (3.5s Spot Cow + 2.5s Generic Stealth Jet)
     const tStart = Date.now();
 
-    // Warm up the 150 MHz plane wave in small chunks so SwiftShader stays responsive
-    for (let w = 0; w < 6; w++) {
-      await page.eval(`window.__cow3d.stepAndRender(4)`);
+    // Warm up the 150 MHz plane wave so it fully illuminates Spot from nose to tail
+    for (let w = 0; w < 18; w++) {
+      await page.eval(`window.__cow3d.stepAndRender(6)`);
     }
 
     for (let f = 0; f < TOTAL_FRAMES; f++) {
       const t = f / 30;
-      // Smooth 180° aspect sweep from head-on (~25°) through flank (90°) to tail (~165°)
-      const yaw = -0.45 - (f / TOTAL_FRAMES) * 2.45;
-      const pitch = 0.34 + Math.sin(t * 0.6) * 0.05;
-      const dist = 4.55;
+      const isJetPhase = f >= 105;
 
-      const showSlice = f >= 60 && f < 120;
-      const slicePos = showSlice ? 0.22 + 0.56 * ((f - 60) / 60) : 0.5;
+      if (f === 105) {
+        // Switch to Generic 16 m PEC Stealth Jet in the SAME 150 MHz solver and warm up wave
+        await page.eval(`window.__cow3d.setTarget('jet')`);
+        for (let w = 0; w < 16; w++) {
+          await page.eval(`window.__cow3d.stepAndRender(6)`);
+        }
+      }
 
-      await page.eval(`(async () => {
-        window.__cow3d.setCamera(${yaw}, ${pitch}, ${dist});
-        window.__cow3d.setSlice(2, ${slicePos}, ${showSlice}, true);
-        await window.__cow3d.stepAndRender(3);
-      })()`);
+      if (!isJetPhase) {
+        // Spot the Cow: iconic 3/4 ANSYS CFD-meme pose -> smooth orbit + Z-slice sweep
+        const u = f / 105;
+        const yaw = 0.52 - u * 1.35;
+        const pitch = 0.22 + Math.sin(t * 0.8) * 0.05;
+        const dist = 4.65;
+        const aspectDeg = u * 180;
+        const showSlice = f >= 52 && f < 95;
+        const slicePos = showSlice ? 0.25 + 0.50 * ((f - 52) / 43) : 0.5;
+
+        await page.eval(`(async () => {
+          window.__cow3d.setYawDeg(${aspectDeg});
+          window.__cow3d.setCamera(${yaw}, ${pitch}, ${dist});
+          window.__cow3d.setSlice(2, ${slicePos}, ${showSlice}, true);
+          await window.__cow3d.stepAndRender(2);
+        })()`);
+      } else {
+        // Generic Faceted PEC Stealth Jet at the exact same 150 MHz VHF band
+        const jf = f - 105;
+        const u = jf / 75;
+        const yaw = 0.58 - u * 1.45;
+        const pitch = 0.34 + Math.sin(u * Math.PI) * 0.08;
+        const dist = 4.95;
+        const aspectDeg = u * 180;
+        const showSlice = jf >= 35 && jf < 65;
+        const slicePos = showSlice ? 0.30 + 0.40 * ((jf - 35) / 30) : 0.5;
+
+        await page.eval(`(async () => {
+          window.__cow3d.setYawDeg(${aspectDeg});
+          window.__cow3d.setCamera(${yaw}, ${pitch}, ${dist});
+          window.__cow3d.setSlice(2, ${slicePos}, ${showSlice}, true);
+          await window.__cow3d.stepAndRender(2);
+        })()`);
+      }
 
       const framePath = `${frameDir}/frame-${String(f).padStart(4, '0')}.png`;
       await page.screenshot(framePath);
 
-      // Save the hero still at frame 15 (pure iconic ANSYS CFD-cow meme pose)
-      if (f === 15) {
+      if (f === 12) {
         await page.screenshot('media/cow-hotspots.png');
         console.log('Saved media/cow-hotspots.png');
+      }
+      if (f === 122) {
+        await page.screenshot('media/jet-hotspots.png');
+        console.log('Saved media/jet-hotspots.png');
       }
       if (f % 30 === 0) {
         console.log(`Captured frame ${f}/${TOTAL_FRAMES}`);

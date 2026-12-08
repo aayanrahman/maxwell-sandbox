@@ -1,5 +1,7 @@
 import {
   FREQ_HZ,
+  MAT_COW,
+  MAT_PEC,
   OMEGA,
   hUpdateCoeff,
   makePlaneWaveSpec,
@@ -7,13 +9,29 @@ import {
   type GridSpec,
   type PlaneWaveSpec,
 } from './constants';
-import { voxelizeCowScene, type VoxelizedScene } from './cowModel';
+import { buildGenericStealthJetMesh, loadSpotCowMesh, voxelizeTriMesh, type VoxelizedMeshScene } from './mesh';
 import { COMPUTE_WGSL, RENDER_WGSL } from './shaders';
 
 export interface CameraState {
   yaw: number;
   pitch: number;
-  dist: number;
+  distance: number;
+  target: [number, number, number];
+}
+
+export interface RenderOptions {
+  slicePos: number;
+  showSlice: boolean;
+  showVectors: boolean;
+}
+
+export interface CowHudStats {
+  backend: string;
+  gridLabel: string;
+  stepCount: number;
+  simTimeNs: number;
+  cowMeanEMag: number;
+  cowMaxEMag: number;
 }
 
 export interface SliceState {
@@ -26,7 +44,9 @@ export interface SliceState {
 export class WebGpuCowSim {
   readonly spec: GridSpec;
   readonly wave: PlaneWaveSpec;
-  readonly scene: VoxelizedScene;
+  scene: VoxelizedMeshScene;
+  private targetId: 'cow' | 'jet' = 'cow';
+  private yawDeg = 0;
 
   private readonly device: GPUDevice;
   private readonly context: GPUCanvasContext;
@@ -56,7 +76,7 @@ export class WebGpuCowSim {
     context: GPUCanvasContext,
     format: GPUTextureFormat,
     spec: GridSpec,
-    scene: VoxelizedScene,
+    scene: VoxelizedMeshScene,
   ) {
     this.device = device;
     this.context = context;
@@ -68,8 +88,9 @@ export class WebGpuCowSim {
     const c0 = materialUpdateCoeffs(0, spec.dx, spec.dt);
     const c1 = materialUpdateCoeffs(1, spec.dx, spec.dt);
     const c2 = materialUpdateCoeffs(2, spec.dx, spec.dt);
-    this.ca = [c0.ca, c1.ca, c2.ca, 1];
-    this.cb = [c0.cb, c1.cb, c2.cb, 0];
+    const c3 = materialUpdateCoeffs(3, spec.dx, spec.dt);
+    this.ca = [c0.ca, c1.ca, c2.ca, c3.ca];
+    this.cb = [c0.cb, c1.cb, c2.cb, c3.cb];
     this.db = hUpdateCoeff(spec.dx, spec.dt);
 
     const n = spec.nx * spec.ny * spec.nz;
@@ -182,8 +203,42 @@ export class WebGpuCowSim {
     const format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, alphaMode: 'opaque' });
 
-    const scene = voxelizeCowScene(spec);
+    const scene = voxelizeTriMesh(loadSpotCowMesh(2.0), spec, MAT_COW, 0, true);
     return new WebGpuCowSim(device, context, format, spec, scene);
+  }
+
+  getTarget(): 'cow' | 'jet' {
+    return this.targetId;
+  }
+
+  setTarget(target: 'cow' | 'jet', yawDeg = this.yawDeg): void {
+    this.targetId = target;
+    this.yawDeg = yawDeg;
+    const yawRad = (yawDeg * Math.PI) / 180;
+    const mesh = target === 'cow' ? loadSpotCowMesh(2.0) : buildGenericStealthJetMesh(2.6);
+    this.scene = voxelizeTriMesh(mesh, this.spec, target === 'cow' ? MAT_COW : MAT_PEC, yawRad, target === 'cow');
+    const n = this.spec.nx * this.spec.ny * this.spec.nz;
+    const matU32 = new Uint32Array(n);
+    for (let i = 0; i < n; i++) matU32[i] = this.scene.material[i];
+    this.device.queue.writeBuffer(this.matBuf, 0, matU32);
+    this.reset();
+    this.step(60);
+  }
+
+  setYawDeg(yawDeg: number): void {
+    this.yawDeg = yawDeg;
+  }
+
+  stats(): CowHudStats {
+    const { nx, ny, nz, dx, dt } = this.spec;
+    return {
+      backend: 'WebGPU 3D FDTD',
+      gridLabel: `${nx}×${ny}×${nz} (${(dx * 100).toFixed(1)} cm)`,
+      stepCount: this.stepCount,
+      simTimeNs: this.stepCount * dt * 1e9,
+      cowMeanEMag: 0,
+      cowMaxEMag: 0,
+    };
   }
 
   reset(): void {
@@ -245,7 +300,7 @@ export class WebGpuCowSim {
 
   render(canvas: HTMLCanvasElement, cam: CameraState, slice: SliceState, timeSec: number): void {
     const { nx, ny, nz, dx } = this.spec;
-    const target = [0.0, 0.78, 0.0];
+    const target = cam.target;
 
     const cp = Math.cos(cam.pitch);
     const sp = Math.sin(cam.pitch);
@@ -253,9 +308,9 @@ export class WebGpuCowSim {
     const sy = Math.sin(cam.yaw);
 
     const camPos = [
-      target[0] + cam.dist * cp * sy,
-      target[1] + cam.dist * sp,
-      target[2] + cam.dist * cp * cy,
+      target[0] + cam.distance * cp * sy,
+      target[1] + cam.distance * sp,
+      target[2] + cam.distance * cp * cy,
     ];
     const dfx = target[0] - camPos[0];
     const dfy = target[1] - camPos[1];

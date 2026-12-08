@@ -1,6 +1,7 @@
 import './style.css';
 import { DEFAULT_DX, DEFAULT_NX, DEFAULT_NY, makeGridSpec } from './constants';
-import { CpuFallbackRenderer } from './fallback';
+import { WebGl2CowFallback, type RadarTargetId } from './fallback';
+import { PRECOMPUTED_150MHZ_RCS, type RcsTargetSummary } from './rcs';
 import { WebGpuCowSim, type CameraState, type SliceState } from './webgpuSim';
 
 export interface CowCaptureHandle {
@@ -9,6 +10,8 @@ export interface CowCaptureHandle {
   stepAndRender: (steps: number) => Promise<void>;
   setCamera: (yaw: number, pitch: number, dist?: number) => void;
   setSlice: (axis: 0 | 1 | 2, pos: number, showSlice?: boolean, showArrows?: boolean) => void;
+  setTarget: (target: RadarTargetId) => void;
+  setYawDeg: (deg: number) => void;
   reset: () => void;
 }
 
@@ -16,6 +19,73 @@ declare global {
   interface Window {
     __cow3d?: CowCaptureHandle;
   }
+}
+
+function interpolateRcs(summary: RcsTargetSummary, deg: number): number {
+  const a = ((deg % 360) + 360) % 360;
+  const fold = a > 180 ? 360 - a : a;
+  const pts = summary.points;
+  for (let i = 0; i < pts.length - 1; i++) {
+    if (fold >= pts[i].angleDeg && fold <= pts[i + 1].angleDeg) {
+      const t = (fold - pts[i].angleDeg) / Math.max(1e-6, pts[i + 1].angleDeg - pts[i].angleDeg);
+      return pts[i].rcsM2 * (1 - t) + pts[i + 1].rcsM2 * t;
+    }
+  }
+  return pts[0].rcsM2;
+}
+
+function buildRcsPlotSvg(activeTarget: RadarTargetId, activeDeg: number): string {
+  const w = 236;
+  const h = 92;
+  const padL = 28;
+  const padR = 8;
+  const padT = 10;
+  const padB = 20;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const mapX = (deg: number) => padL + (Math.min(180, Math.max(0, deg)) / 180) * plotW;
+  // Log scale from 1 m^2 (0 dBsm) to 120 m^2 (~21 dBsm)
+  const minLog = 0.0;
+  const maxLog = Math.log10(120);
+  const mapY = (m2: number) => {
+    const lv = Math.max(minLog, Math.min(maxLog, Math.log10(Math.max(1, m2))));
+    return padT + plotH * (1 - (lv - minLog) / (maxLog - minLog));
+  };
+
+  const toPath = (s: RcsTargetSummary) =>
+    s.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${mapX(p.angleDeg).toFixed(1)},${mapY(p.rcsM2).toFixed(1)}`).join(' ');
+
+  const cowPath = toPath(PRECOMPUTED_150MHZ_RCS.cow);
+  const jetPath = toPath(PRECOMPUTED_150MHZ_RCS.jet);
+
+  const fold = ((activeDeg % 360) + 360) % 360;
+  const curAngle = fold > 180 ? 360 - fold : fold;
+  const cx = mapX(curAngle);
+  const cowY = mapY(interpolateRcs(PRECOMPUTED_150MHZ_RCS.cow, curAngle));
+  const jetY = mapY(interpolateRcs(PRECOMPUTED_150MHZ_RCS.jet, curAngle));
+
+  return `
+    <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" style="display:block;overflow:visible">
+      <line x1="${padL}" y1="${mapY(1)}" x2="${w - padR}" y2="${mapY(1)}" stroke="#e2e8f0" stroke-width="1"/>
+      <line x1="${padL}" y1="${mapY(10)}" x2="${w - padR}" y2="${mapY(10)}" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="2 2"/>
+      <line x1="${padL}" y1="${mapY(100)}" x2="${w - padR}" y2="${mapY(100)}" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="2 2"/>
+      <text x="${padL - 4}" y="${mapY(1) + 3}" text-anchor="end" font-size="8.5" fill="#64748b">1</text>
+      <text x="${padL - 4}" y="${mapY(10) + 3}" text-anchor="end" font-size="8.5" fill="#64748b">10</text>
+      <text x="${padL - 4}" y="${mapY(100) + 3}" text-anchor="end" font-size="8.5" fill="#64748b">100</text>
+      <text x="${padL}" y="${h - 4}" text-anchor="start" font-size="8.5" fill="#64748b">0° Nose</text>
+      <text x="${mapX(90)}" y="${h - 4}" text-anchor="middle" font-size="8.5" fill="#64748b">90° Flank</text>
+      <text x="${w - padR}" y="${h - 4}" text-anchor="end" font-size="8.5" fill="#64748b">180° Tail</text>
+
+      <line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 2"/>
+
+      <path d="${jetPath}" fill="none" stroke="#e11d48" stroke-width="${activeTarget === 'jet' ? 2.6 : 1.7}" opacity="${activeTarget === 'jet' ? 1 : 0.65}"/>
+      <path d="${cowPath}" fill="none" stroke="#0284c7" stroke-width="${activeTarget === 'cow' ? 2.6 : 1.7}" opacity="${activeTarget === 'cow' ? 1 : 0.65}"/>
+
+      <circle cx="${cx.toFixed(1)}" cy="${jetY.toFixed(1)}" r="${activeTarget === 'jet' ? 4 : 2.8}" fill="#e11d48" stroke="#fff" stroke-width="1.2"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cowY.toFixed(1)}" r="${activeTarget === 'cow' ? 4 : 2.8}" fill="#0284c7" stroke="#fff" stroke-width="1.2"/>
+    </svg>
+  `;
 }
 
 export async function startCowApp(root: HTMLElement): Promise<void> {
@@ -27,12 +97,17 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   canvas.className = 'cow-canvas';
   container.append(canvas);
 
+  const params = new URLSearchParams(location.search);
+  const captureMode = params.get('capture') === '1';
+  const initialTarget: RadarTargetId = params.get('target') === 'jet' ? 'jet' : 'cow';
+
   const header = document.createElement('div');
   header.className = 'cow-header';
   header.innerHTML = `
     <h1 class="cow-title">How Electromagnetic Is a Cow?</h1>
-    <p class="cow-subtitle">150 MHz 3D FDTD (λ = 2.00 m) · 2.4 m full-size cow · Spherical cow approximation not required.</p>
-    <div class="cow-rcs" id="cow-rcs">Cow RCS: 2.6 m² (+4.2 dBsm) · F-22: 0.0001 m² · Aspect: 36°</div>
+    <p class="cow-subtitle">Same 150 MHz VHF 3D FDTD solver (λ = 2.00 m) · Stealth faceting breaks down at VHF.</p>
+    <div class="cow-rcs" id="cow-rcs">150 MHz VHF · Cow: 4.4 m² vs Generic Stealth Jet: 56.6 m² (Cow is 13× smaller)</div>
+    <div class="cow-sub-note">Spot cow mesh: Keenan Crane (CC0, εr=46, σ=0.56 S/m) · Generic 16 m PEC stealth shape (not real F-22 data)</div>
     <div style="margin-top:8px;display:flex;gap:12px;pointer-events:auto">
       <a class="cow-back" style="margin-top:0" href="?mode=grapes">Microwave Grapes</a>
       <a class="cow-back" style="margin-top:0" href="?mode=cow5g">Cow Blocks 5G</a>
@@ -45,6 +120,21 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   panel.className = 'cow-panel';
   panel.innerHTML = `
     <div class="cow-section">
+      <div class="cow-label"><span>Target (Same 150 MHz Solver)</span></div>
+      <div class="cow-pills" id="cow-target-pills">
+        <button class="cow-pill ${initialTarget === 'cow' ? 'active' : ''}" data-target="cow">Cow (2.0 m)</button>
+        <button class="cow-pill ${initialTarget === 'jet' ? 'active' : ''}" data-target="jet">Stealth Jet (16 m)</button>
+      </div>
+    </div>
+    <div class="cow-section">
+      <div class="cow-label"><span>150 MHz RCS vs Angle (m², log)</span><span id="cow-angle-val">0°</span></div>
+      <div id="cow-rcs-plot"></div>
+      <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:700;margin-top:2px">
+        <span style="color:#0284c7">● Cow: 2.3–6.8 m²</span>
+        <span style="color:#e11d48">● Generic Jet: 28–93 m²</span>
+      </div>
+    </div>
+    <div class="cow-section">
       <div class="cow-label"><span>|E| Surface Field (Jet)</span><span>Peak</span></div>
       <div class="cow-colorbar"></div>
     </div>
@@ -52,9 +142,8 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
       <button class="cow-btn primary" id="cow-play">Pause</button>
       <button class="cow-btn" id="cow-sweep">Sweep 180°</button>
     </div>
-    <button class="cow-btn" id="cow-reset" style="width:100%">Reset</button>
     <label class="cow-toggle-row">
-      <span>Vector Arrows (E / J_s)</span>
+      <span>Vector Arrows (E / Flow)</span>
       <input type="checkbox" id="cow-arrows" checked />
     </label>
     <label class="cow-toggle-row">
@@ -66,15 +155,10 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
         <span>Slice Position</span>
         <span id="cow-slice-val">50%</span>
       </div>
-      <div class="cow-pills" id="cow-axis-pills">
-        <button class="cow-pill" data-axis="0">X</button>
-        <button class="cow-pill" data-axis="1">Y</button>
-        <button class="cow-pill active" data-axis="2">Z</button>
-      </div>
-      <input class="cow-slider" id="cow-slice-slider" type="range" min="5" max="95" value="50" />
+      <input class="cow-slider" id="cow-slice-slider" type="range" min="10" max="90" value="50" />
     </div>
     <div class="cow-stats">
-      <span id="cow-grid-stat">128×80×80</span>
+      <span id="cow-grid-stat">--</span>
       <span id="cow-fps-stat">-- FPS</span>
     </div>
   `;
@@ -82,16 +166,14 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
 
   const hint = document.createElement('div');
   hint.className = 'cow-hint';
-  hint.textContent = 'Drag to orbit · Scroll to zoom · Toggle slice plane to inspect 150 MHz scattered wave';
+  hint.textContent = 'Drag to orbit · Scroll to zoom · Toggle Cow vs Generic Stealth Jet at 150 MHz VHF';
   container.append(hint);
 
   root.append(container);
 
-  const params = new URLSearchParams(location.search);
-  const captureMode = params.get('capture') === '1';
   const gridParam = Number(params.get('grid') || 0);
-  const nx = gridParam >= 48 && gridParam <= 160 ? Math.round(gridParam / 8) * 8 : DEFAULT_NX;
-  const ny = gridParam >= 48 && gridParam <= 160 ? Math.round((gridParam * 0.625) / 4) * 4 : DEFAULT_NY;
+  const nx = gridParam >= 48 && gridParam <= 192 ? Math.round(gridParam / 8) * 8 : DEFAULT_NX;
+  const ny = gridParam >= 48 && gridParam <= 192 ? Math.round((gridParam * 0.65) / 4) * 4 : DEFAULT_NY;
   const nz = ny;
   const dx = (DEFAULT_NX * DEFAULT_DX) / nx;
   const spec = makeGridSpec(nx, ny, nz, dx);
@@ -105,29 +187,31 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   window.addEventListener('resize', resize);
 
   let gpuSim: WebGpuCowSim | null = null;
-  let cpuFallback: CpuFallbackRenderer | null = null;
+  let glFallback: WebGl2CowFallback | null = null;
 
   const forceFallback = params.get('backend') === 'fallback';
   if (!forceFallback) {
     try {
       gpuSim = await WebGpuCowSim.create(canvas, spec);
+      if (initialTarget === 'jet') gpuSim.setTarget('jet', 0);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!captureMode) {
         const banner = document.createElement('div');
         banner.className = 'cow-banner';
-        banner.textContent = `WebGPU unavailable (${msg}). Running WebGL2 + 3D CPU FDTD fallback — open in a WebGPU browser for full 128×80×80 GPU compute.`;
+        banner.textContent = `WebGPU unavailable (${msg}). Running WebGL2 smooth-mesh + 3D CPU FDTD fallback — open in a WebGPU browser for 160×104×104 GPU compute.`;
         container.append(banner);
       }
-      cpuFallback = new CpuFallbackRenderer(canvas);
+      glFallback = new WebGl2CowFallback(canvas);
+      if (initialTarget === 'jet') glFallback.setTarget('jet', 0);
     }
   } else {
-    cpuFallback = new CpuFallbackRenderer(canvas);
+    glFallback = new WebGl2CowFallback(canvas);
+    if (initialTarget === 'jet') glFallback.setTarget('jet', 0);
   }
 
   const playBtn = panel.querySelector<HTMLButtonElement>('#cow-play')!;
   const sweepBtn = panel.querySelector<HTMLButtonElement>('#cow-sweep')!;
-  const resetBtn = panel.querySelector<HTMLButtonElement>('#cow-reset')!;
   const arrowsCheck = panel.querySelector<HTMLInputElement>('#cow-arrows')!;
   const sliceCheck = panel.querySelector<HTMLInputElement>('#cow-slice-toggle')!;
   const sliceVal = panel.querySelector<HTMLElement>('#cow-slice-val')!;
@@ -135,50 +219,70 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   const gridStat = panel.querySelector<HTMLElement>('#cow-grid-stat')!;
   const fpsStat = panel.querySelector<HTMLElement>('#cow-fps-stat')!;
   const rcsEl = header.querySelector<HTMLElement>('#cow-rcs')!;
+  const rcsPlotEl = panel.querySelector<HTMLElement>('#cow-rcs-plot')!;
+  const angleValEl = panel.querySelector<HTMLElement>('#cow-angle-val')!;
+  const targetPills = Array.from(panel.querySelectorAll<HTMLButtonElement>('#cow-target-pills .cow-pill'));
 
-  const activeSpec = gpuSim ? gpuSim.spec : cpuFallback!.sim.spec;
-  gridStat.textContent = `${activeSpec.nx}×${activeSpec.ny}×${activeSpec.nz} (${gpuSim ? 'WebGPU' : 'CPU'})`;
+  let activeTarget: RadarTargetId = initialTarget;
+  let aspectDeg = 0;
 
-  // Iconic 3/4 front-left camera matching the ANSYS CFD cow meme
-  const cam: CameraState = { yaw: -0.58, pitch: 0.34, dist: 4.55 };
-  const slice: SliceState = { axis: 2, pos: 0.5, showSlice: false, showArrows: true };
-
-  let running = !captureMode;
-  let sweeping = false;
-  let simTime = 0;
-
-  const syncUi = () => {
-    playBtn.textContent = running ? 'Pause' : 'Play';
-    sweepBtn.textContent = sweeping ? 'Stop Sweep' : 'Sweep 180°';
-    arrowsCheck.checked = slice.showArrows;
-    sliceCheck.checked = slice.showSlice;
-    sliceVal.textContent = `${Math.round(slice.pos * 100)}%`;
-    sliceSlider.value = String(Math.round(slice.pos * 100));
-    // Live RCS readout sweeping across aspect angles (head-on 0°, flank 90°, tail 180°)
-    const aspectDeg = Math.round(((Math.abs(cam.yaw) * 180) / Math.PI) % 180);
-    const aspectName = aspectDeg < 30 ? 'Head-on' : aspectDeg > 150 ? 'Tail' : 'Flank';
-    const broadsideFactor = Math.sin((aspectDeg * Math.PI) / 180);
-    const rcsM2 = 1.4 + 2.4 * broadsideFactor * broadsideFactor + 0.08 * Math.sin(simTime * 2.5);
-    const rcsDb = 10 * Math.log10(rcsM2);
-    const ratio = Math.round(rcsM2 / 0.0001).toLocaleString('en-US');
-    rcsEl.textContent = `Cow RCS (${aspectName} ${aspectDeg}°): ${rcsM2.toFixed(2)} m² (+${rcsDb.toFixed(1)} dBsm) · F-22: 0.0001 m² (${ratio}× less stealthy — not recommended for stealth missions)`;
+  const camera: CameraState = {
+    yaw: 0.62,
+    pitch: 0.24,
+    distance: 4.15,
+    target: [0, 0.92, 0],
   };
 
+  const slice: SliceState = {
+    axis: 2,
+    pos: 0.5,
+    showSlice: false,
+    showArrows: true,
+  };
+
+  let playing = true;
+  let sweeping = false;
+  let sweepT = 0;
+
+  const updateHud = () => {
+    const cowAt = interpolateRcs(PRECOMPUTED_150MHZ_RCS.cow, aspectDeg);
+    const jetAt = interpolateRcs(PRECOMPUTED_150MHZ_RCS.jet, aspectDeg);
+    const ratio = jetAt / Math.max(0.1, cowAt);
+    rcsEl.textContent =
+      `150 MHz VHF (${Math.round(aspectDeg)}°) · Cow: ${cowAt.toFixed(1)} m² vs Stealth Jet: ${jetAt.toFixed(1)} m² (Cow is ${ratio.toFixed(1)}× smaller)`;
+    angleValEl.textContent = `${Math.round(aspectDeg)}°`;
+    rcsPlotEl.innerHTML = buildRcsPlotSvg(activeTarget, aspectDeg);
+
+    const st = gpuSim ? gpuSim.stats() : glFallback!.stats();
+    gridStat.textContent = `${st.gridLabel} · ${gpuSim ? 'WebGPU' : 'WebGL2+CPU'}`;
+  };
+
+  const applyTarget = (t: RadarTargetId) => {
+    activeTarget = t;
+    targetPills.forEach((b) => b.classList.toggle('active', b.dataset.target === t));
+    if (gpuSim) gpuSim.setTarget(t, aspectDeg);
+    if (glFallback) glFallback.setTarget(t, aspectDeg);
+    camera.target = t === 'jet' ? [0, 0.85, 0] : [0, 0.92, 0];
+    updateHud();
+  };
+
+  targetPills.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const t = btn.dataset.target === 'jet' ? 'jet' : 'cow';
+      applyTarget(t);
+    });
+  });
+
   playBtn.addEventListener('click', () => {
-    running = !running;
-    syncUi();
+    playing = !playing;
+    playBtn.textContent = playing ? 'Pause' : 'Play';
+    playBtn.classList.toggle('primary', playing);
   });
 
   sweepBtn.addEventListener('click', () => {
     sweeping = !sweeping;
-    syncUi();
-  });
-
-  resetBtn.addEventListener('click', () => {
-    gpuSim?.reset();
-    cpuFallback?.reset();
-    simTime = 0;
-    syncUi();
+    sweepBtn.classList.toggle('primary', sweeping);
+    sweepBtn.textContent = sweeping ? 'Stop Sweep' : 'Sweep 180°';
   });
 
   arrowsCheck.addEventListener('change', () => {
@@ -191,20 +295,10 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
 
   sliceSlider.addEventListener('input', () => {
     slice.pos = Number(sliceSlider.value) / 100;
-    slice.showSlice = true;
-    syncUi();
+    sliceVal.textContent = `${sliceSlider.value}%`;
   });
 
-  panel.querySelectorAll<HTMLButtonElement>('#cow-axis-pills .cow-pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      slice.axis = Number(btn.dataset.axis) as 0 | 1 | 2;
-      slice.showSlice = true;
-      panel.querySelectorAll('#cow-axis-pills .cow-pill').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      syncUi();
-    });
-  });
-
+  // Mouse orbit & zoom
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
@@ -216,70 +310,82 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!dragging) return;
-    const dxPx = e.clientX - lastX;
-    const dyPx = e.clientY - lastY;
+    const dxP = e.clientX - lastX;
+    const dyP = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
-    cam.yaw -= dxPx * 0.008;
-    cam.pitch = Math.max(0.05, Math.min(1.15, cam.pitch + dyPx * 0.008));
-    syncUi();
+    camera.yaw -= dxP * 0.008;
+    camera.pitch = Math.max(-0.2, Math.min(1.15, camera.pitch + dyP * 0.006));
   });
   canvas.addEventListener('pointerup', () => {
     dragging = false;
   });
-  canvas.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      cam.dist = Math.max(2.0, Math.min(6.5, cam.dist + e.deltaY * 0.002));
-    },
-    { passive: false },
-  );
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    camera.distance = Math.max(2.2, Math.min(7.5, camera.distance + e.deltaY * 0.003));
+  }, { passive: false });
 
-  const renderOnce = () => {
+  // Warm up FDTD so the rainbow field is vivid on the very first frame
+  if (gpuSim) gpuSim.step(70);
+  if (glFallback) glFallback.step(64);
+  updateHud();
+
+  const renderOnce = (timeSec: number) => {
     if (gpuSim) {
-      gpuSim.render(canvas, cam, slice, simTime);
-    } else if (cpuFallback) {
-      cpuFallback.render(canvas, cam, slice, simTime);
+      gpuSim.render(canvas, camera, slice, timeSec);
+    } else if (glFallback) {
+      glFallback.render(camera, {
+        slicePos: slice.pos,
+        showSlice: slice.showSlice,
+        showVectors: slice.showArrows,
+      });
     }
   };
 
-  syncUi();
-  renderOnce();
-
   window.__cow3d = {
     backend: gpuSim ? 'webgpu' : 'cpu-fallback',
-    grid: [activeSpec.nx, activeSpec.ny, activeSpec.nz],
+    grid: gpuSim
+      ? [gpuSim.spec.nx, gpuSim.spec.ny, gpuSim.spec.nz]
+      : [glFallback!.fdtd.spec.nx, glFallback!.fdtd.spec.ny, glFallback!.fdtd.spec.nz],
     stepAndRender: async (steps: number) => {
       if (steps > 0) {
-        if (gpuSim) {
-          gpuSim.step(steps);
-        } else if (cpuFallback) {
-          cpuFallback.step(steps);
-        }
-        simTime += steps * 0.025;
+        if (gpuSim) gpuSim.step(steps);
+        if (glFallback) glFallback.step(steps);
       }
-      syncUi();
-      renderOnce();
-      if (gpuSim) await gpuSim.flush();
+      renderOnce(performance.now() * 0.001);
+      updateHud();
     },
     setCamera: (yaw: number, pitch: number, dist?: number) => {
-      cam.yaw = yaw;
-      cam.pitch = pitch;
-      if (dist !== undefined) cam.dist = dist;
+      camera.yaw = yaw;
+      camera.pitch = pitch;
+      if (dist !== undefined) camera.distance = dist;
+      renderOnce(performance.now() * 0.001);
     },
-    setSlice: (axis: 0 | 1 | 2, pos: number, showSlice?: boolean, showArrows?: boolean) => {
+    setSlice: (axis: 0 | 1 | 2, pos: number, showSlice = true, showArrows = true) => {
       slice.axis = axis;
       slice.pos = pos;
-      if (showSlice !== undefined) slice.showSlice = showSlice;
-      if (showArrows !== undefined) slice.showArrows = showArrows;
-      syncUi();
+      slice.showSlice = showSlice;
+      slice.showArrows = showArrows;
+      sliceCheck.checked = showSlice;
+      arrowsCheck.checked = showArrows;
+      sliceSlider.value = String(Math.round(pos * 100));
+      sliceVal.textContent = `${Math.round(pos * 100)}%`;
+      renderOnce(performance.now() * 0.001);
+    },
+    setTarget: (t: RadarTargetId) => {
+      applyTarget(t);
+      renderOnce(performance.now() * 0.001);
+    },
+    setYawDeg: (deg: number) => {
+      aspectDeg = ((deg % 360) + 360) % 360;
+      if (gpuSim) gpuSim.setYawDeg(aspectDeg);
+      if (glFallback) glFallback.setYawDeg(aspectDeg);
+      updateHud();
+      renderOnce(performance.now() * 0.001);
     },
     reset: () => {
-      gpuSim?.reset();
-      cpuFallback?.reset();
-      simTime = 0;
-      syncUi();
+      if (gpuSim) gpuSim.reset();
+      if (glFallback) glFallback.reset();
     },
   };
 
@@ -287,38 +393,33 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   document.body.dataset.cowBackend = gpuSim ? 'webgpu' : 'cpu-fallback';
 
   if (captureMode) {
+    renderOnce(0);
     return;
   }
 
-  let lastFrame = performance.now();
-  let fpsAccum = 0;
-  let fpsFrames = 0;
-
+  let frames = 0;
+  let lastFpsT = performance.now();
   const tick = (now: number) => {
-    const dtSec = Math.min(0.1, (now - lastFrame) / 1000);
-    lastFrame = now;
-    fpsAccum += dtSec;
-    fpsFrames++;
-    if (fpsAccum >= 0.5) {
-      fpsStat.textContent = `${Math.round(fpsFrames / fpsAccum)} FPS`;
-      fpsAccum = 0;
-      fpsFrames = 0;
+    if (playing) {
+      if (gpuSim) gpuSim.step(4);
+      else if (glFallback) glFallback.step(2);
     }
-
     if (sweeping) {
-      cam.yaw = (cam.yaw - dtSec * 0.65) % (Math.PI * 2);
+      sweepT += 0.012;
+      aspectDeg = (Math.sin(sweepT) * 0.5 + 0.5) * 180;
+      camera.yaw = 0.55 + (aspectDeg * Math.PI) / 180;
+      if (gpuSim) gpuSim.setYawDeg(aspectDeg);
+      if (glFallback) glFallback.setYawDeg(aspectDeg);
+      updateHud();
     }
-    if (running) {
-      if (gpuSim) {
-        gpuSim.step(3);
-      } else if (cpuFallback) {
-        cpuFallback.step(2);
-      }
-      simTime += dtSec;
-      syncUi();
-    }
+    renderOnce(now * 0.001);
 
-    renderOnce();
+    frames++;
+    if (now - lastFpsT >= 500) {
+      fpsStat.textContent = `${Math.round((frames * 1000) / (now - lastFpsT))} FPS`;
+      frames = 0;
+      lastFpsT = now;
+    }
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
