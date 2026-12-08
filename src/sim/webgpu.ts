@@ -60,6 +60,9 @@ export class WebGPUBackend implements MaxwellBackend {
   private readonly bgRender: GPUBindGroup;
   private readonly wgx: number;
   private readonly wgy: number;
+  private shotTex: GPUTexture | null = null;
+  private shotW = 0;
+  private shotH = 0;
 
   private constructor(
     device: GPUDevice,
@@ -132,7 +135,12 @@ export class WebGPUBackend implements MaxwellBackend {
 
   static async create(canvas: HTMLCanvasElement, grid: GridConfig): Promise<WebGPUBackend> {
     if (!navigator.gpu) throw new WebGPUUnavailableError('This browser has no WebGPU API.');
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    // A cold GPU process can answer the first requestAdapter with null.
+    let adapter: GPUAdapter | null = null;
+    for (let attempt = 0; attempt < 8 && !adapter; attempt++) {
+      adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter && attempt < 7) await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+    }
     if (!adapter) throw new WebGPUUnavailableError('No WebGPU adapter is available.');
     const device = await adapter.requestDevice();
     const context = canvas.getContext('webgpu');
@@ -463,6 +471,71 @@ export class WebGPUBackend implements MaxwellBackend {
     this.device.queue.submit([enc.finish()]);
   }
 
+  /**
+   * Draw the same colormap into an offscreen texture and read RGBA bytes.
+   * Used by `?capture=1`. A SwiftShader swapchain can destroy the device on
+   * submit, so the recorder never presents; this path only uses a texture.
+   */
+  async readFrame(): Promise<Uint8Array> {
+    if (this.disposed) throw new Error('device disposed');
+    // CSS pixels, matching a HUD screenshot taken at deviceScaleFactor 1.
+    const w = Math.max(2, Math.floor(this.canvas.clientWidth) || this.canvas.width || 2);
+    const h = Math.max(2, Math.floor(this.canvas.clientHeight) || this.canvas.height || 2);
+    if (!this.shotTex || this.shotW !== w || this.shotH !== h) {
+      this.shotTex?.destroy();
+      this.shotTex = this.device.createTexture({
+        label: 'capture',
+        size: [w, h],
+        format: this.format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      this.shotW = w;
+      this.shotH = h;
+    }
+    this.writeParams();
+    const enc = this.device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.shotTex.createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0.012, g: 0.02, b: 0.014, a: 1 },
+        },
+      ],
+    });
+    pass.setPipeline(this.renderPipeline);
+    pass.setBindGroup(0, this.bgRender);
+    pass.draw(3);
+    pass.end();
+    const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+    const staging = this.device.createBuffer({
+      size: bytesPerRow * h,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    enc.copyTextureToBuffer({ texture: this.shotTex }, { buffer: staging, bytesPerRow }, { width: w, height: h });
+    this.device.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const src = new Uint8Array(staging.getMappedRange());
+    document.body.dataset.shot = `${w}x${h}`;
+    const out = new Uint8Array(w * h * 4);
+    const bgra = this.format.startsWith('bgra');
+    for (let y = 0; y < h; y++) {
+      const row = src.subarray(y * bytesPerRow, y * bytesPerRow + w * 4);
+      out.set(row, y * w * 4);
+    }
+    if (bgra) {
+      for (let i = 0; i < out.length; i += 4) {
+        const b = out[i];
+        out[i] = out[i + 2];
+        out[i + 2] = b;
+      }
+    }
+    staging.unmap();
+    staging.destroy();
+    return out;
+  }
+
   async readEz(): Promise<Float32Array> {
     const size = this.ezBuf.size;
     const staging = this.device.createBuffer({
@@ -483,6 +556,7 @@ export class WebGPUBackend implements MaxwellBackend {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.shotTex?.destroy();
     for (const buf of [
       this.paramBuf,
       this.pmlBuf,

@@ -1,5 +1,5 @@
 import { decodeScene, encodeScene, normalizeTiming } from './codec';
-import { startDemo } from './demo';
+import { DEMO_GAIN, applyDemoTime, startDemo, type DemoHost } from './demo';
 import { maskFromMaterials, rasterizePlanImage, type WallKind } from './floorplan';
 import {
   PRESETS,
@@ -91,6 +91,26 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
           scene.shapes.push({ kind: 'rect', material: 'air', x: slit.x, y: slit.y, w: slit.w, h: slit.h });
         }
       }
+    },
+    setGain(gain: number) {
+      scene.params.gain = gain;
+    },
+    setPen(nx: number, ny: number, on: boolean) {
+      ui.pen.hidden = !on;
+      if (!on) return;
+      ui.pen.style.left = `${nx * 100}%`;
+      ui.pen.style.top = `${ny * 100}%`;
+    },
+    sealDoor(u: number) {
+      const clamped = Math.max(0, Math.min(1, u));
+      const w = grid.width;
+      const h = grid.height;
+      const x = 0.398 * w;
+      const ww = Math.max(7, Math.round(0.052 * w));
+      const y0 = 0.325 * h;
+      const hh = Math.max(1, 0.22 * h * clamped);
+      backend.stampRect(x, y0, ww, hh, materialWord('pec'));
+      this.setPen((x + ww * 0.5) / w, (y0 + hh) / h, clamped > 0.02 && clamped < 0.992);
     },
     setView(mode: 'ez' | 'energy') {
       scene.params.view = mode;
@@ -478,6 +498,21 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   applyScene(true);
   ui.gridLabel.textContent = `${grid.width}² ${backend.kind}`;
 
+  const paint = () => {
+    backend.render({
+      mode: scene.params.view,
+      gain: scene.params.gain ?? DEFAULT_GAIN,
+      showMaterials: true,
+    });
+  };
+
+  backendReadout(backend);
+
+  if (q.get('capture') === '1') {
+    await installCapture(q, backend, host, () => scene);
+    return;
+  }
+
   if (q.get('demo') === '1') startDemo(host);
 
   let frames = 0;
@@ -505,17 +540,11 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
         }
       } else backend.step(n);
     }
-    backend.render({
-      mode: scene.params.view,
-      gain: scene.params.gain ?? DEFAULT_GAIN,
-      showMaterials: true,
-    });
+    paint();
     if (!document.body.dataset.ready) document.body.dataset.ready = '1';
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);
-
-  backendReadout(backend);
 }
 
 async function initialScene(w: number, h: number): Promise<Scene> {
@@ -523,6 +552,10 @@ async function initialScene(w: number, h: number): Promise<Scene> {
   if (search.get('demo') === '1') {
     const scene = presetWifi(w, h);
     scene.params.view = 'ez';
+    scene.params.stepsPerFrame = 1;
+    scene.params.gain = DEMO_GAIN;
+    const router = scene.sources[0];
+    if (router) router.amplitude = 1.85;
     return scene;
   }
   const hash = location.hash.startsWith('#s=') ? location.hash.slice(3) : '';
@@ -579,6 +612,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     <div class="stats"><strong class="fps">— fps</strong><div class="grid"></div></div>
     <div class="legend">dark = dead zone</div>
     <div id="ring" hidden></div>
+    <div id="pen" hidden></div>
     <div class="toolbar" role="toolbar" aria-label="Simulation controls">
       <select class="preset" aria-label="Preset"></select>
       <label class="name-wrap" hidden>name
@@ -650,6 +684,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     fps: root.querySelector<HTMLElement>('.fps')!,
     gridLabel: root.querySelector<HTMLElement>('.grid')!,
     ring: root.querySelector<HTMLElement>('#ring')!,
+    pen: root.querySelector<HTMLElement>('#pen')!,
     toast: root.querySelector<HTMLElement>('.toast')!,
   };
 }
@@ -657,8 +692,97 @@ function buildChrome(root: HTMLElement, scene: Scene) {
 /** Full URL of this scene on whatever host and base the page was actually opened at. */
 function shareHref(payload: string): string {
   const url = new URL(location.href);
+  // The hash is the scene. Drop one-shot recorder flags so the link replays it.
+  url.searchParams.delete('demo');
+  url.searchParams.delete('capture');
+  url.searchParams.delete('selftest');
   url.hash = `s=${payload}`;
   return url.href;
+}
+
+const SIM_FRAME = 1 / 60;
+
+/**
+ * `?capture=1` does not use requestAnimationFrame. The recorder calls
+ * `window.__maxwell.tick()` once per simulated 1/60 s, then screenshots.
+ * Software-GPU wall time therefore never lands in the encoded clip.
+ */
+async function installCapture(
+  q: URLSearchParams,
+  backend: MaxwellBackend,
+  host: DemoHost,
+  current: () => Scene,
+) {
+  document.body.dataset.capture = '1';
+  let demoT = 0;
+  const demo = q.get('demo') === '1';
+
+  let lastFrame = '';
+
+  const pullFrame = async () => {
+    const reader = (backend as unknown as { readFrame?: () => Promise<Uint8Array> }).readFrame;
+    if (!reader) return;
+    const rgba = await reader.call(backend);
+    const canvas = document.querySelector<HTMLCanvasElement>('#sim');
+    document.body.dataset.frameW = String(canvas?.clientWidth ?? 0);
+    document.body.dataset.frameH = String(canvas?.clientHeight ?? 0);
+    lastFrame = bytesToBase64(rgba);
+  };
+
+  const finish = async (withFrame: boolean) => {
+    if (withFrame) await pullFrame();
+    const scene = current();
+    document.body.dataset.ready = '1';
+    document.body.dataset.view = scene.params.view;
+    document.body.dataset.preset = scene.params.preset;
+    document.body.dataset.steer = String(Math.round(scene.params.steerDeg));
+    document.body.dataset.simt = demoT.toFixed(3);
+    document.body.dataset.grid = String(backend.width);
+  };
+
+  const api = {
+    async warm(frames: number) {
+      const n = Math.max(0, Math.floor(frames));
+      const steps = current().params.stepsPerFrame;
+      for (let i = 0; i < n; i++) backend.step(steps);
+      await finish(true);
+    },
+    async tick(draw = true) {
+      const scene = current();
+      if (demo) applyDemoTime(host, demoT);
+      if (scene.params.stepsPerFrame > 0) backend.step(scene.params.stepsPerFrame);
+      demoT += SIM_FRAME;
+      await finish(draw);
+      return {
+        t: demoT,
+        view: current().params.view,
+        preset: current().params.preset,
+        steer: current().params.steerDeg,
+      };
+    },
+    /** RGBA base64 of the frame `tick` / `warm` just drew. Empty before the first one. */
+    pixels() {
+      return lastFrame;
+    },
+    setView(mode: 'ez' | 'energy') {
+      host.setView(mode);
+    },
+    setSteer(deg: number) {
+      host.setSteer(deg);
+    },
+  };
+
+  (window as unknown as { __maxwell: typeof api }).__maxwell = api;
+  await finish(false);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    s += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(s);
 }
 
 function toast(ui: { toast: HTMLElement }, text: string) {
@@ -750,7 +874,7 @@ export function showWebGPUNotice(root: HTMLElement, detail?: string, extra?: str
       <article>
         <h1>Maxwell <span>sandbox</span></h1>
         <p>This page runs a real-time FDTD solver on <strong>WebGPU</strong>. Open it in Chrome, Edge, or Safari 18 or newer. In-app browsers, including the one inside X on many phones, often ship without WebGPU.</p>
-        <p><a href="https://caniuse.com/webgpu">Where WebGPU works</a>. A short clip of the double slit and the phased array lives with the source: <a href="https://github.com/aayanrahman/maxwell-sandbox">github.com/aayanrahman/maxwell-sandbox</a>.</p>
+        <p><a href="https://caniuse.com/webgpu">Where WebGPU works</a>. The floor-plan clip is in the repo: <a href="https://github.com/aayanrahman/maxwell-sandbox/blob/main/media/demo-1080.mp4">media/demo-1080.mp4</a>.</p>
         ${detail ? `<p><code>${escapeHtml(detail)}</code></p>` : ''}
         ${extra ? `<p><code>${escapeHtml(extra)}</code></p>` : ''}
       </article>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decodeScene, encodeScene } from '../src/codec';
 import { glyphRows } from '../src/glyph';
-import { pmlFor, presetDoubleSlit, presetText, rasterize, sourcesFromScene } from '../src/scene';
+import { pmlFor, presetDoubleSlit, presetText, presetWifi, rasterize, sourcesFromScene } from '../src/scene';
 import { CpuSim, measureDielectricSpeed, measurePulseSpeed, measureReflection } from '../src/sim/cpu';
 import {
   COURANT,
@@ -103,6 +103,18 @@ describe('scene codec', () => {
     expect(mat.includes(pec)).toBe(true);
     expect(mat.includes(glass)).toBe(true);
     expect(mat.includes(0)).toBe(true);
+  });
+
+  it('round-trips the wi-fi plan, including lossy walls', async () => {
+    const scene = presetWifi(256, 256);
+    const back = await decodeScene(await encodeScene(scene));
+    expect(back.params.preset).toBe('wifi');
+    expect(back.params.view).toBe('energy');
+    expect(back.params.cellsPerLambda).toBe(scene.params.cellsPerLambda);
+    expect(back.shapes.map((s) => s.sigma)).toEqual(scene.shapes.map((s) => s.sigma));
+    expect(back.sources).toEqual(scene.sources);
+    const mat = rasterize(back);
+    expect(mat.some((w) => (w >> 24) > 0)).toBe(true);
   });
 
   it('round-trips a typed name through the share hash', async () => {

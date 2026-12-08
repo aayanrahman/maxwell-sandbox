@@ -234,8 +234,9 @@ Presets (`presetById`): `wifi`, `text`, `double-slit`, `phased-array`, `microstr
 
 | Param | Effect |
 | --- | --- |
-| `?demo=1` | Scripted clip: solid wall, slits open, then the array steers −60° → +60°. Cancelled by any pointer press. |
-| `?preset=` | One of the preset ids, if there is no `#s=` hash. `text` is the type-to-diffract wall. |
+| `?demo=1` | Floor-plan clip. Bright rings, a crosshair seals the doorway, heat map at 4.2 s. One leapfrog step per 1/60 s so the wavefront is visible. Cancelled by any pointer press. |
+| `?capture=1` | No animation frame loop. `window.__maxwell.tick()` advances one simulated 1/60 s. Used to record `media/`. |
+| `?preset=` | One of the preset ids, if there is no `#s=` hash. `text` is the type-to-diffract scene. |
 | `?preset=text&t=` | Name drawn as metal letters. `t` is a–z, digits, space, hyphen. The hash wins when both are present. |
 | `?grid=` | Override the grid (rounded to a multiple of 16, minimum 128). |
 | `?view=energy` | Open in the \|E\| view. |
