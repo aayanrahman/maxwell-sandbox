@@ -10,22 +10,29 @@ export interface DemoHost {
   setView(mode: 'ez' | 'energy'): void;
 }
 
+/** Wall-clock length of `?demo=1`, and when the trace flips to the heat map. */
+export const DEMO_SECONDS = 10;
+export const DEMO_HEAT_AT = 2.4;
+
 /**
- * Ten seconds, no intro. Frame 0 is the apartment with the router already
- * transmitting (trace). At 3 s the view becomes the running |E|² heatmap
- * so the dead rooms show up. Any pointer press cancels it.
+ * Ten seconds, no intro. The apartment and the router are already on screen.
+ * The trace runs until DEMO_HEAT_AT, then the view becomes the running |E|²
+ * heatmap so the dead rooms show up. Any pointer press cancels it.
+ * `t` is seconds from the start of the script, not from process start, so a
+ * capture loop can pass a virtual clock.
  */
+export function applyDemoTime(host: DemoHost, t: number) {
+  if (host.demoCancelled) return;
+  if (t >= DEMO_HEAT_AT) host.setView('energy');
+}
+
 export function startDemo(host: DemoHost) {
   const t0 = performance.now();
-  let heated = false;
   const frame = () => {
     if (host.demoCancelled) return;
     const t = (performance.now() - t0) / 1000;
-    if (!heated && t >= 3) {
-      heated = true;
-      host.setView('energy');
-    }
-    if (t < 10) requestAnimationFrame(frame);
+    applyDemoTime(host, t);
+    if (t < DEMO_SECONDS) requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 }

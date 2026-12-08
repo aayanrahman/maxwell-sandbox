@@ -76,6 +76,9 @@ button, select, input { font: inherit; color: inherit; }
   color: var(--dim);
 }
 .stats strong { color: var(--ink); font-weight: 500; }
+body[data-capture="1"] .fps { display: none; }
+/* The recorder composites an offscreen readback under the HUD. */
+body[data-capture="1"] #sim { visibility: hidden; }
 
 .legend {
   left: 16px;

@@ -229,7 +229,8 @@ Presets (`presetById`): `double-slit`, `phased-array`, `microstrip`, `reflector`
 
 | Param | Effect |
 | --- | --- |
-| `?demo=1` | Scripted clip: solid wall, slits open, then the array steers −60° → +60°. Cancelled by any pointer press. |
+| `?demo=1` | Floor-plan clip. Trace from t = 0, heat map at 2.4 s, done at 10 s. Cancelled by any pointer press. |
+| `?capture=1` | No animation frame loop. `window.__maxwell.tick()` advances one simulated 1/60 s. Used to record `media/`. |
 | `?preset=` | One of the preset ids, if there is no `#s=` hash. |
 | `?grid=` | Override the grid (rounded to a multiple of 16, minimum 128). |
 | `?view=energy` | Open in the \|E\| view. |
