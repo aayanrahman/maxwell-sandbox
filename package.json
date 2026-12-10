@@ -11,9 +11,13 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
   "devDependencies": {
+    "@types/three": "^0.187.0",
     "@webgpu/types": "^0.1.74",
     "typescript": "^5.6.3",
     "vite": "^6.0.3",
     "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
   }
 }

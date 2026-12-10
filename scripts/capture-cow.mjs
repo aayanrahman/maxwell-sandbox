@@ -138,7 +138,7 @@ async function main() {
       screenHeight: 1080,
     });
 
-    const url = `${BASE}/?mode=cow&capture=1&backend=fallback`;
+    const url = `${BASE}/?mode=cow&capture=1&clean=1`;
     console.log(`Navigating to ${url}`);
     await page.send('Page.navigate', { url });
 
@@ -149,6 +149,7 @@ async function main() {
         ready: document.body?.dataset?.ready || '',
         backend: document.body?.dataset?.cowBackend || '',
         hasHook: typeof window.__cow3d === 'object',
+        cowTriangles: window.__cow3d?.cowTriangles || 0,
       })`);
       if (ready.ready === '1' && ready.hasHook) break;
       await delay(100);
@@ -156,20 +157,47 @@ async function main() {
     if (!ready?.hasHook) throw new Error('Cow3D app did not become ready');
     console.log('Ready:', ready);
 
-    const TOTAL_FRAMES = 180; // 6.0 seconds at 30 fps (3.5s Spot Cow + 2.5s Generic Stealth Jet)
+    const TOTAL_FRAMES = 180; // 6.0 seconds at 30 fps
     const tStart = Date.now();
 
     // Warm up 360 steps of the high-res 112x68x68 150 MHz FDTD plane wave so the wave
-    // completely traverses the cow & ground plane into full steady-state scattering
+    // completely traverses the Holstein cow & ground plane into full steady-state scattering
     for (let w = 0; w < 30; w++) {
       await page.eval(`window.__cow3d.stepAndRender(12)`);
     }
 
+    // Capture dedicated 1080x1080 stills in the exact CFD-meme 3/4 view (clean mode, zero UI overlap)
+    await page.eval(`(async () => {
+      window.__cow3d.setYawDeg(0);
+      window.__cow3d.setCamera(-0.58, 0.28, 4.45);
+      window.__cow3d.setSlice(2, 0.5, false, false);
+      window.__cow3d.setFieldBlend(0.0);
+      await window.__cow3d.stepAndRender(0);
+    })()`);
+    await page.screenshot('media/cow-photoreal.png');
+    console.log('Saved media/cow-photoreal.png');
+
+    await page.eval(`(async () => {
+      window.__cow3d.setSlice(2, 0.5, false, true);
+      window.__cow3d.setFieldBlend(0.58);
+      await window.__cow3d.stepAndRender(0);
+    })()`);
+    await page.screenshot('media/cow-hotspots.png');
+    console.log('Saved media/cow-hotspots.png');
+
+    await page.eval(`(async () => {
+      window.__cow3d.setSlice(2, 0.5, false, true);
+      window.__cow3d.setFieldBlend(0.96);
+      await window.__cow3d.stepAndRender(0);
+    })()`);
+    await page.screenshot('media/cow-meme.png');
+    console.log('Saved media/cow-meme.png');
+
     for (let f = 0; f < TOTAL_FRAMES; f++) {
       const t = f / 30;
-      const isJetPhase = f >= 105;
+      const isJetPhase = f >= 120;
 
-      if (f === 105) {
+      if (f === 120) {
         // Switch to Generic 16 m PEC Stealth Jet in the SAME 150 MHz solver and warm up 280 steps
         await page.eval(`window.__cow3d.setTarget('jet')`);
         for (let w = 0; w < 24; w++) {
@@ -178,35 +206,39 @@ async function main() {
       }
 
       if (!isJetPhase) {
-        // Holstein Cow: opens on the exact ANSYS CFD cow meme 3/4 view (nose left), then smooth cinematic orbit + slice sweep
-        const u = f / 105;
-        const yaw = -0.56 + u * 1.38;
-        const pitch = 0.34 + Math.sin(t * 0.8) * 0.05;
-        const dist = 5.25;
+        // 0..24: Photoreal PBR cow -> smoothly reveals live glowing FDTD field & arrows (hero 0.58 -> meme 0.90)
+        const u = f / 120;
+        const blend = f < 18 ? 0.0 : f < 45 ? ((f - 18) / 27) * 0.62 : 0.62 + 0.30 * Math.min(1, (f - 45) / 45);
+        const yaw = -0.58 + u * 1.35;
+        const pitch = 0.28 + Math.sin(t * 0.7) * 0.05;
+        const dist = 4.45;
         const aspectDeg = u * 180;
-        const showSlice = f >= 58 && f < 96;
-        const slicePos = showSlice ? 0.25 + 0.50 * ((f - 58) / 38) : 0.5;
+        const showSlice = f >= 72 && f < 110;
+        const slicePos = showSlice ? 0.25 + 0.50 * ((f - 72) / 38) : 0.5;
+        const showArrows = f >= 24;
 
         await page.eval(`(async () => {
           window.__cow3d.setYawDeg(${aspectDeg});
           window.__cow3d.setCamera(${yaw}, ${pitch}, ${dist});
-          window.__cow3d.setSlice(2, ${slicePos}, ${showSlice}, true);
+          window.__cow3d.setFieldBlend(${blend});
+          window.__cow3d.setSlice(2, ${slicePos}, ${showSlice}, ${showArrows});
           await window.__cow3d.stepAndRender(2);
         })()`);
       } else {
         // Generic Faceted PEC Stealth Jet at the exact same 150 MHz VHF band
-        const jf = f - 105;
-        const u = jf / 75;
+        const jf = f - 120;
+        const u = jf / 60;
         const yaw = -0.52 + u * 1.45;
         const pitch = 0.34 + Math.sin(u * Math.PI) * 0.08;
-        const dist = 4.95;
+        const dist = 4.85;
         const aspectDeg = u * 180;
-        const showSlice = jf >= 35 && jf < 65;
-        const slicePos = showSlice ? 0.30 + 0.40 * ((jf - 35) / 30) : 0.5;
+        const showSlice = jf >= 25 && jf < 52;
+        const slicePos = showSlice ? 0.30 + 0.40 * ((jf - 25) / 27) : 0.5;
 
         await page.eval(`(async () => {
           window.__cow3d.setYawDeg(${aspectDeg});
           window.__cow3d.setCamera(${yaw}, ${pitch}, ${dist});
+          window.__cow3d.setFieldBlend(0.85);
           window.__cow3d.setSlice(2, ${slicePos}, ${showSlice}, true);
           await window.__cow3d.stepAndRender(2);
         })()`);
@@ -215,11 +247,7 @@ async function main() {
       const framePath = `${frameDir}/frame-${String(f).padStart(4, '0')}.png`;
       await page.screenshot(framePath);
 
-      if (f === 6) {
-        await page.screenshot('media/cow-hotspots.png');
-        console.log('Saved media/cow-hotspots.png');
-      }
-      if (f === 122) {
+      if (f === 134) {
         await page.screenshot('media/jet-hotspots.png');
         console.log('Saved media/jet-hotspots.png');
       }

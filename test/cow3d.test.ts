@@ -7,15 +7,15 @@ import { CpuGrapesFdtd, makeGrapeGridSpec, voxelizeGrapesScene } from '../src/co
 import { Cow5gFdtd2D } from '../src/cow3d/cow5gSim';
 
 describe('Realistic CC0 Holstein cow mesh & voxelizer', () => {
-  it('loads realistic CC0 Holstein cow mesh (20k tris) and scales to ~2.6 m length / ~1.36 m withers', () => {
+  it('loads realistic CC0 Holstein cow voxelizer proxy and scales to ~2.6 m length / ~1.5 m height', () => {
     const cow = loadHolsteinCowMesh(2.6);
-    expect(cow.positions.length / 3).toBeGreaterThan(10_000);
-    expect(cow.indices.length / 3).toBeGreaterThan(18_000);
+    expect(cow.positions.length / 3).toBeGreaterThan(5_000);
+    expect(cow.indices.length / 3).toBeGreaterThan(8_000);
     const len = cow.bounds.maxX - cow.bounds.minX;
     const height = cow.bounds.maxY - cow.bounds.minY;
     expect(len).toBeCloseTo(2.6, 2);
-    expect(height).toBeGreaterThan(1.25);
-    expect(height).toBeLessThan(1.55);
+    expect(height).toBeGreaterThan(1.3);
+    expect(height).toBeLessThan(1.7);
   });
 
   it('voxelizes Holstein cow at default 3.2 cm WebGPU grid resolution (160x104x104)', () => {

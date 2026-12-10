@@ -1,17 +1,19 @@
 import './style.css';
-import { DEFAULT_DX, DEFAULT_NX, DEFAULT_NY, makeGridSpec } from './constants';
 import { WebGl2CowFallback, type RadarTargetId } from './fallback';
 import { PRECOMPUTED_150MHZ_RCS, type RcsTargetSummary } from './rcs';
-import { WebGpuCowSim, type CameraState, type SliceState } from './webgpuSim';
+import { ThreeCowRenderer } from './threeRenderer';
+import type { CameraState, SliceState } from './webgpuSim';
 
 export interface CowCaptureHandle {
-  backend: 'webgpu' | 'cpu-fallback';
+  backend: string;
   grid: [number, number, number];
+  cowTriangles: number;
   stepAndRender: (steps: number) => Promise<void>;
   setCamera: (yaw: number, pitch: number, dist?: number) => void;
   setSlice: (axis: 0 | 1 | 2, pos: number, showSlice?: boolean, showArrows?: boolean) => void;
   setTarget: (target: RadarTargetId) => void;
   setYawDeg: (deg: number) => void;
+  setFieldBlend: (blend: number) => void;
   reset: () => void;
 }
 
@@ -36,7 +38,7 @@ function interpolateRcs(summary: RcsTargetSummary, deg: number): number {
 
 function buildRcsPlotSvg(activeTarget: RadarTargetId, activeDeg: number): string {
   const w = 236;
-  const h = 92;
+  const h = 88;
   const padL = 28;
   const padR = 8;
   const padT = 10;
@@ -45,7 +47,6 @@ function buildRcsPlotSvg(activeTarget: RadarTargetId, activeDeg: number): string
   const plotH = h - padT - padB;
 
   const mapX = (deg: number) => padL + (Math.min(180, Math.max(0, deg)) / 180) * plotW;
-  // Log scale from 1 m^2 (0 dBsm) to 120 m^2 (~21 dBsm)
   const minLog = 0.0;
   const maxLog = Math.log10(120);
   const mapY = (m2: number) => {
@@ -99,6 +100,7 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
 
   const params = new URLSearchParams(location.search);
   const captureMode = params.get('capture') === '1';
+  const cleanMode = params.get('clean') === '1' || captureMode;
   const initialTarget: RadarTargetId = params.get('target') === 'jet' ? 'jet' : 'cow';
 
   const header = document.createElement('div');
@@ -106,18 +108,29 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   header.innerHTML = `
     <h1 class="cow-title">How Electromagnetic Is a Cow?</h1>
     <p class="cow-subtitle">Same 150 MHz VHF 3D FDTD solver (λ = 2.00 m) · At 150 MHz, size matters more than shape.</p>
-    <div class="cow-rcs" id="cow-rcs">150 MHz VHF · Cow: 3.1 m² vs Generic Stealth Jet: 56.6 m² (Cow is 18× smaller)</div>
-    <div class="cow-sub-note">Holstein cow: 3DAssets.dev (CC0, 20k tris, εr=46, σ=0.56 S/m) · Generic 16 m PEC stealth shape (not real F-22 data)</div>
+    <div class="cow-rcs" id="cow-rcs">150 MHz VHF · Cow: 3.8 m² avg (3.0 m² head-on) vs Stealth Jet: 56.6 m² avg (15× smaller)</div>
+    <div class="cow-sub-note">Holstein cow: Grab3D (CC0, 86.7k tris, εr=46, σ=0.56 S/m) · Generic 16 m PEC stealth shape (not real F-22 data)</div>
+    ${cleanMode ? '' : `
     <div style="margin-top:8px;display:flex;gap:12px;pointer-events:auto">
       <a class="cow-back" style="margin-top:0" href="?mode=grapes">Microwave Grapes</a>
       <a class="cow-back" style="margin-top:0" href="?mode=cow5g">Cow Blocks 5G</a>
       <a class="cow-back" style="margin-top:0" href="./">← 2D Sandbox</a>
-    </div>
+    </div>`}
   `;
   container.append(header);
 
+  // Collapsible controls toggle button (hidden in ?clean=1 recording mode so nothing ever covers the cow)
+  const panelToggle = document.createElement('button');
+  panelToggle.className = 'cow-btn';
+  panelToggle.textContent = 'Controls';
+  panelToggle.style.cssText =
+    'position:absolute;top:18px;right:18px;z-index:20;display:' + (cleanMode ? 'none' : 'block');
+  container.append(panelToggle);
+
   const panel = document.createElement('div');
   panel.className = 'cow-panel';
+  panel.style.top = '56px';
+  if (cleanMode) panel.style.display = 'none';
   panel.innerHTML = `
     <div class="cow-section">
       <div class="cow-label"><span>Target (Same 150 MHz Solver)</span></div>
@@ -127,10 +140,19 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
       </div>
     </div>
     <div class="cow-section">
+      <div class="cow-label"><span>Photoreal ↔ Meme Field</span><span id="cow-blend-val">58%</span></div>
+      <div class="cow-pills" id="cow-blend-pills">
+        <button class="cow-pill" data-blend="0">Photoreal</button>
+        <button class="cow-pill active" data-blend="0.58">Hero</button>
+        <button class="cow-pill" data-blend="1">Meme</button>
+      </div>
+      <input class="cow-slider" id="cow-blend-slider" type="range" min="0" max="100" value="58" />
+    </div>
+    <div class="cow-section">
       <div class="cow-label"><span>150 MHz RCS vs Angle (m², log)</span><span id="cow-angle-val">0°</span></div>
       <div id="cow-rcs-plot"></div>
       <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:700;margin-top:2px">
-        <span style="color:#0284c7">● Cow: 0.9–6.0 m²</span>
+        <span style="color:#0284c7">● Cow: 2.6–7.3 m²</span>
         <span style="color:#e11d48">● Generic Jet: 28–93 m²</span>
       </div>
     </div>
@@ -164,19 +186,22 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   `;
   container.append(panel);
 
-  const hint = document.createElement('div');
-  hint.className = 'cow-hint';
-  hint.textContent = 'Drag to orbit · Scroll to zoom · Toggle Cow vs Generic Stealth Jet at 150 MHz VHF';
-  container.append(hint);
+  let panelOpen = !cleanMode;
+  panelToggle.addEventListener('click', () => {
+    panelOpen = !panelOpen;
+    panel.style.display = panelOpen ? 'flex' : 'none';
+    panelToggle.textContent = panelOpen ? 'Hide Controls' : 'Controls';
+  });
+  panelToggle.textContent = panelOpen ? 'Hide Controls' : 'Controls';
+
+  if (!cleanMode) {
+    const hint = document.createElement('div');
+    hint.className = 'cow-hint';
+    hint.textContent = 'Drag to orbit · Scroll to zoom · Slide Photoreal ↔ Meme Field · ?clean=1 hides UI for recording';
+    container.append(hint);
+  }
 
   root.append(container);
-
-  const gridParam = Number(params.get('grid') || 0);
-  const nx = gridParam >= 48 && gridParam <= 192 ? Math.round(gridParam / 8) * 8 : DEFAULT_NX;
-  const ny = gridParam >= 48 && gridParam <= 192 ? Math.round((gridParam * 0.65) / 4) * 4 : DEFAULT_NY;
-  const nz = ny;
-  const dx = (DEFAULT_NX * DEFAULT_DX) / nx;
-  const spec = makeGridSpec(nx, ny, nz, dx);
 
   const resize = () => {
     const dpr = captureMode ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -186,28 +211,16 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   resize();
   window.addEventListener('resize', resize);
 
-  let gpuSim: WebGpuCowSim | null = null;
+  const highRes = captureMode || params.get('highres') === '1';
+  let threeSim: ThreeCowRenderer | null = null;
   let glFallback: WebGl2CowFallback | null = null;
 
-  const highResFallback = captureMode || params.get('highres') === '1';
-  const forceFallback = params.get('backend') === 'fallback';
-  if (!forceFallback) {
-    try {
-      gpuSim = await WebGpuCowSim.create(canvas, spec);
-      if (initialTarget === 'jet') gpuSim.setTarget('jet', 0);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!captureMode) {
-        const banner = document.createElement('div');
-        banner.className = 'cow-banner';
-        banner.textContent = `WebGPU unavailable (${msg}). Running WebGL2 smooth-mesh + 3D CPU FDTD fallback — open in a WebGPU browser for 160×104×104 GPU compute.`;
-        container.append(banner);
-      }
-      glFallback = new WebGl2CowFallback(canvas, { highRes: highResFallback });
-      if (initialTarget === 'jet') glFallback.setTarget('jet', 0);
-    }
-  } else {
-    glFallback = new WebGl2CowFallback(canvas, { highRes: highResFallback });
+  try {
+    threeSim = await ThreeCowRenderer.create(canvas, { highRes });
+    if (initialTarget === 'jet') threeSim.setTarget('jet', 0);
+  } catch (err) {
+    console.warn('Three.js PBR cow renderer failed, using WebGL2 fallback:', err);
+    glFallback = new WebGl2CowFallback(canvas, { highRes });
     if (initialTarget === 'jet') glFallback.setTarget('jet', 0);
   }
 
@@ -217,6 +230,9 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   const sliceCheck = panel.querySelector<HTMLInputElement>('#cow-slice-toggle')!;
   const sliceVal = panel.querySelector<HTMLElement>('#cow-slice-val')!;
   const sliceSlider = panel.querySelector<HTMLInputElement>('#cow-slice-slider')!;
+  const blendSlider = panel.querySelector<HTMLInputElement>('#cow-blend-slider')!;
+  const blendVal = panel.querySelector<HTMLElement>('#cow-blend-val')!;
+  const blendPills = Array.from(panel.querySelectorAll<HTMLButtonElement>('#cow-blend-pills .cow-pill'));
   const gridStat = panel.querySelector<HTMLElement>('#cow-grid-stat')!;
   const fpsStat = panel.querySelector<HTMLElement>('#cow-fps-stat')!;
   const rcsEl = header.querySelector<HTMLElement>('#cow-rcs')!;
@@ -227,11 +243,12 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   let activeTarget: RadarTargetId = initialTarget;
   let aspectDeg = 0;
 
+  // Classic ANSYS CFD cow meme front-left three-quarter view
   const camera: CameraState = {
     yaw: -0.58,
-    pitch: 0.34,
-    distance: 5.25,
-    target: [0.10, 0.58, 0],
+    pitch: 0.30,
+    distance: 4.55,
+    target: [0.02, 0.68, 0],
   };
 
   const slice: SliceState = {
@@ -250,28 +267,48 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     const jetAt = interpolateRcs(PRECOMPUTED_150MHZ_RCS.jet, aspectDeg);
     const ratio = jetAt / Math.max(0.1, cowAt);
     rcsEl.textContent =
-      `150 MHz VHF (${Math.round(aspectDeg)}°) · Cow: ${cowAt.toFixed(1)} m² vs Stealth Jet: ${jetAt.toFixed(1)} m² (Cow is ${ratio.toFixed(1)}× smaller)`;
+      `150 MHz VHF (${Math.round(aspectDeg)}°) · Cow: ${cowAt.toFixed(1)} m² (3.8 m² avg) vs Stealth Jet: ${jetAt.toFixed(1)} m² (56.6 m² avg · ${ratio.toFixed(1)}× smaller)`;
     angleValEl.textContent = `${Math.round(aspectDeg)}°`;
     rcsPlotEl.innerHTML = buildRcsPlotSvg(activeTarget, aspectDeg);
 
-    const st = gpuSim ? gpuSim.stats() : glFallback!.stats();
-    gridStat.textContent = `${st.gridLabel} · ${gpuSim ? 'WebGPU' : 'WebGL2+CPU'}`;
+    const st = threeSim ? threeSim.stats() : glFallback!.stats();
+    gridStat.textContent = `${st.gridLabel} · ${threeSim ? 'Three.js PBR' : 'WebGL2'}`;
+  };
+
+  const applyBlend = (b: number) => {
+    const clamped = Math.max(0, Math.min(1, b));
+    if (threeSim) threeSim.setFieldBlend(clamped);
+    blendSlider.value = String(Math.round(clamped * 100));
+    blendVal.textContent = `${Math.round(clamped * 100)}%`;
+    blendPills.forEach((p) => {
+      const targetB = Number(p.dataset.blend);
+      p.classList.toggle('active', Math.abs(targetB - clamped) < 0.08);
+    });
   };
 
   const applyTarget = (t: RadarTargetId) => {
     activeTarget = t;
     targetPills.forEach((b) => b.classList.toggle('active', b.dataset.target === t));
-    if (gpuSim) gpuSim.setTarget(t, aspectDeg);
+    if (threeSim) threeSim.setTarget(t, aspectDeg);
     if (glFallback) glFallback.setTarget(t, aspectDeg);
-    camera.target = t === 'jet' ? [0.15, 0.72, 0] : [0.18, 0.62, 0];
+    camera.target = t === 'jet' ? [0.05, 0.72, 0] : [0.02, 0.68, 0];
     updateHud();
   };
 
   targetPills.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const t = btn.dataset.target === 'jet' ? 'jet' : 'cow';
-      applyTarget(t);
+      applyTarget(btn.dataset.target === 'jet' ? 'jet' : 'cow');
     });
+  });
+
+  blendPills.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyBlend(Number(btn.dataset.blend));
+    });
+  });
+
+  blendSlider.addEventListener('input', () => {
+    applyBlend(Number(blendSlider.value) / 100);
   });
 
   playBtn.addEventListener('click', () => {
@@ -299,7 +336,6 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     sliceVal.textContent = `${sliceSlider.value}%`;
   });
 
-  // Mouse orbit & zoom
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
@@ -316,51 +352,56 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     lastX = e.clientX;
     lastY = e.clientY;
     camera.yaw -= dxP * 0.008;
-    camera.pitch = Math.max(-0.2, Math.min(1.15, camera.pitch + dyP * 0.006));
+    camera.pitch = Math.max(0.02, Math.min(1.15, camera.pitch + dyP * 0.006));
   });
   canvas.addEventListener('pointerup', () => {
     dragging = false;
   });
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    camera.distance = Math.max(2.2, Math.min(7.5, camera.distance + e.deltaY * 0.003));
-  }, { passive: false });
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      camera.distance = Math.max(2.2, Math.min(7.5, camera.distance + e.deltaY * 0.003));
+    },
+    { passive: false },
+  );
 
-  // Warm up FDTD so the rainbow field is vivid on the very first frame
-  if (gpuSim) gpuSim.step(70);
-  if (glFallback) glFallback.step(64);
+  // Warm up FDTD so the surface field is vivid on load
+  if (!captureMode) {
+    if (threeSim) threeSim.step(80);
+    if (glFallback) glFallback.step(80);
+  }
   updateHud();
 
-  const renderOnce = (timeSec: number) => {
-    if (gpuSim) {
-      gpuSim.render(canvas, camera, slice, timeSec);
-    } else if (glFallback) {
-      glFallback.render(camera, {
-        slicePos: slice.pos,
-        showSlice: slice.showSlice,
-        showVectors: slice.showArrows,
-      });
-    }
+  const renderOnce = () => {
+    const opts = {
+      slicePos: slice.pos,
+      showSlice: slice.showSlice,
+      showVectors: slice.showArrows,
+    };
+    if (threeSim) threeSim.render(camera, opts);
+    else if (glFallback) glFallback.render(camera, opts);
   };
 
   window.__cow3d = {
-    backend: gpuSim ? 'webgpu' : 'cpu-fallback',
-    grid: gpuSim
-      ? [gpuSim.spec.nx, gpuSim.spec.ny, gpuSim.spec.nz]
+    backend: threeSim ? 'three-pbr' : 'webgl2-fallback',
+    grid: threeSim
+      ? [threeSim.fdtd.spec.nx, threeSim.fdtd.spec.ny, threeSim.fdtd.spec.nz]
       : [glFallback!.fdtd.spec.nx, glFallback!.fdtd.spec.ny, glFallback!.fdtd.spec.nz],
+    cowTriangles: threeSim ? threeSim.getCowTriangleCount() : 0,
     stepAndRender: async (steps: number) => {
       if (steps > 0) {
-        if (gpuSim) gpuSim.step(steps);
+        if (threeSim) threeSim.step(steps);
         if (glFallback) glFallback.step(steps);
       }
-      renderOnce(performance.now() * 0.001);
+      renderOnce();
       updateHud();
     },
     setCamera: (yaw: number, pitch: number, dist?: number) => {
       camera.yaw = yaw;
       camera.pitch = pitch;
       if (dist !== undefined) camera.distance = dist;
-      renderOnce(performance.now() * 0.001);
+      renderOnce();
     },
     setSlice: (axis: 0 | 1 | 2, pos: number, showSlice = true, showArrows = true) => {
       slice.axis = axis;
@@ -371,30 +412,34 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
       arrowsCheck.checked = showArrows;
       sliceSlider.value = String(Math.round(pos * 100));
       sliceVal.textContent = `${Math.round(pos * 100)}%`;
-      renderOnce(performance.now() * 0.001);
+      renderOnce();
     },
     setTarget: (t: RadarTargetId) => {
       applyTarget(t);
-      renderOnce(performance.now() * 0.001);
+      renderOnce();
     },
     setYawDeg: (deg: number) => {
       aspectDeg = ((deg % 360) + 360) % 360;
-      if (gpuSim) gpuSim.setYawDeg(aspectDeg);
+      if (threeSim) threeSim.setYawDeg(aspectDeg);
       if (glFallback) glFallback.setYawDeg(aspectDeg);
       updateHud();
-      renderOnce(performance.now() * 0.001);
+      renderOnce();
+    },
+    setFieldBlend: (blend: number) => {
+      applyBlend(blend);
+      renderOnce();
     },
     reset: () => {
-      if (gpuSim) gpuSim.reset();
+      if (threeSim) threeSim.reset();
       if (glFallback) glFallback.reset();
     },
   };
 
   document.body.dataset.ready = '1';
-  document.body.dataset.cowBackend = gpuSim ? 'webgpu' : 'cpu-fallback';
+  document.body.dataset.cowBackend = threeSim ? 'three-pbr' : 'webgl2-fallback';
 
   if (captureMode) {
-    renderOnce(0);
+    renderOnce();
     return;
   }
 
@@ -402,18 +447,18 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
   let lastFpsT = performance.now();
   const tick = (now: number) => {
     if (playing) {
-      if (gpuSim) gpuSim.step(4);
+      if (threeSim) threeSim.step(2);
       else if (glFallback) glFallback.step(2);
     }
     if (sweeping) {
       sweepT += 0.012;
       aspectDeg = (Math.sin(sweepT) * 0.5 + 0.5) * 180;
-      camera.yaw = 0.55 + (aspectDeg * Math.PI) / 180;
-      if (gpuSim) gpuSim.setYawDeg(aspectDeg);
+      camera.yaw = -0.58 + (aspectDeg * Math.PI) / 180;
+      if (threeSim) threeSim.setYawDeg(aspectDeg);
       if (glFallback) glFallback.setYawDeg(aspectDeg);
       updateHud();
     }
-    renderOnce(now * 0.001);
+    renderOnce();
 
     frames++;
     if (now - lastFpsT >= 500) {
