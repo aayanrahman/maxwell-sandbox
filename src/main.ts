@@ -14,7 +14,34 @@ canvas.height = 2;
 root.append(canvas);
 
 const params = new URLSearchParams(location.search);
-if (params.get('selftest') === '1') {
+if (params.get('mode') === 'cow') {
+  import('./cow3d/app')
+    .then(({ startCowApp }) => startCowApp(root))
+    .catch((err) => {
+      console.error(err);
+      const pre = document.createElement('pre');
+      pre.textContent = err instanceof Error ? err.message : String(err);
+      root.append(pre);
+    });
+} else if (params.get('mode') === 'grapes') {
+  import('./cow3d/grapesApp')
+    .then(({ startGrapesApp }) => startGrapesApp(root))
+    .catch((err) => {
+      console.error(err);
+      const pre = document.createElement('pre');
+      pre.textContent = err instanceof Error ? err.message : String(err);
+      root.append(pre);
+    });
+} else if (params.get('mode') === 'cow5g') {
+  import('./cow3d/cow5gApp')
+    .then(({ startCow5gApp }) => startCow5gApp(root))
+    .catch((err) => {
+      console.error(err);
+      const pre = document.createElement('pre');
+      pre.textContent = err instanceof Error ? err.message : String(err);
+      root.append(pre);
+    });
+} else if (params.get('selftest') === '1') {
   canvas.dataset.grid = String(chooseGridSize(location.search, 'webgpu'));
   runSelfTest(canvas).catch((err) => {
     document.body.dataset.selftest = 'error';
