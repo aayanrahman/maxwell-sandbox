@@ -98,22 +98,39 @@ fn update_h(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let id = at(x, y);
-  var psi = psi_h[id];
+  let ez_c = ez_ro[id];
+  let has_y = y + 1u < params.height;
+  let has_x = x + 1u < params.width;
+  let face_y = pml_face_y(y);
+  let face_x = pml_face_x(x);
+  let in_pml = (has_y && (face_y.x != 0.0 || face_y.z != 1.0)) || (has_x && (face_x.x != 0.0 || face_x.z != 1.0));
 
-  if (y + 1u < params.height) {
-    let face = pml_face_y(y);
-    let d_ez = ez_ro[at(x, y + 1u)] - ez_ro[id];
-    let next = face.y * psi.y + face.x * d_ez;
-    psi.y = next;
-    hx[id] = hx[id] - params.db * (d_ez * face.z + next);
+  if (!in_pml) {
+    if (has_y) {
+      let d_ez = ez_ro[at(x, y + 1u)] - ez_c;
+      hx[id] = hx[id] - params.db * d_ez;
+    }
+    if (has_x) {
+      let d_ez = ez_ro[at(x + 1u, y)] - ez_c;
+      hy[id] = hy[id] + params.db * d_ez;
+    }
+    return;
   }
 
-  if (x + 1u < params.width) {
-    let face = pml_face_x(x);
-    let d_ez = ez_ro[at(x + 1u, y)] - ez_ro[id];
-    let next = face.y * psi.x + face.x * d_ez;
+  var psi = psi_h[id];
+
+  if (has_y) {
+    let d_ez = ez_ro[at(x, y + 1u)] - ez_c;
+    let next = face_y.y * psi.y + face_y.x * d_ez;
+    psi.y = next;
+    hx[id] = hx[id] - params.db * (d_ez * face_y.z + next);
+  }
+
+  if (has_x) {
+    let d_ez = ez_ro[at(x + 1u, y)] - ez_c;
+    let next = face_x.y * psi.x + face_x.x * d_ez;
     psi.x = next;
-    hy[id] = hy[id] + params.db * (d_ez * face.z + next);
+    hy[id] = hy[id] + params.db * (d_ez * face_x.z + next);
   }
 
   psi_h[id] = psi;
@@ -162,38 +179,43 @@ fn update_e(@builtin(global_invocation_id) gid: vec3u) {
   var value = 0.0;
   if (!border) {
     let word = material[id];
-    let coeff = ca_cb(word);
-    let node_x = pml_node_x(x);
-    let node_y = pml_node_y(y);
-    let d_hy = hy_ro[id] - hy_ro[at(x - 1u, y)];
-    let d_hx = hx_ro[id] - hx_ro[at(x, y - 1u)];
-    var psi = psi_e[id];
-    let psi_x = node_x.y * psi.x + node_x.x * d_hy;
-    let psi_y = node_y.y * psi.y + node_y.x * d_hx;
-    psi.x = psi_x;
-    psi.y = psi_y;
-    psi_e[id] = psi;
-    let curl = (d_hy * node_x.z + psi_x) - (d_hx * node_y.z + psi_y);
-    value = coeff.x * ez[id] + coeff.y * curl;
     let kind = word & 0xFFu;
     if (kind != 1u) {
-      let fx = f32(x);
-      let fy = f32(y);
-      for (var s = 0u; s < params.n_sources; s = s + 1u) {
-        let src = sources[s];
-        let wave = waveform(src, params.time);
-        if (src.kind == 2u) {
-          if (dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT}) {
-            value = value + src.amp * wave;
-          }
-        } else {
-          if (i32(x) == nearest_cell(src.x) && i32(y) == nearest_cell(src.y)) {
-            value = value + src.amp * wave;
+      let coeff = ca_cb(word);
+      let node_x = pml_node_x(x);
+      let node_y = pml_node_y(y);
+      let d_hy = hy_ro[id] - hy_ro[at(x - 1u, y)];
+      let d_hx = hx_ro[id] - hx_ro[at(x, y - 1u)];
+      var curl: f32;
+      if (node_x.x != 0.0 || node_x.z != 1.0 || node_y.x != 0.0 || node_y.z != 1.0) {
+        var psi = psi_e[id];
+        let psi_x = node_x.y * psi.x + node_x.x * d_hy;
+        let psi_y = node_y.y * psi.y + node_y.x * d_hx;
+        psi.x = psi_x;
+        psi.y = psi_y;
+        psi_e[id] = psi;
+        curl = (d_hy * node_x.z + psi_x) - (d_hx * node_y.z + psi_y);
+      } else {
+        curl = d_hy - d_hx;
+      }
+      value = coeff.x * ez[id] + coeff.y * curl;
+      if (params.n_sources > 0u) {
+        let fx = f32(x);
+        let fy = f32(y);
+        let ix = i32(x);
+        let iy = i32(y);
+        for (var s = 0u; s < params.n_sources; s = s + 1u) {
+          let src = sources[s];
+          let hit = select(
+            ix == nearest_cell(src.x) && iy == nearest_cell(src.y),
+            dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT},
+            src.kind == 2u,
+          );
+          if (hit) {
+            value = value + src.amp * waveform(src, params.time);
           }
         }
       }
-    } else {
-      value = 0.0;
     }
   }
   ez[id] = value;
@@ -236,18 +258,20 @@ fn reverse_e(@builtin(global_invocation_id) gid: vec3u) {
     let kind = word & 0xFFu;
     var current = ez[id];
     if (kind != 1u) {
-      let fx = f32(x);
-      let fy = f32(y);
-      for (var s = 0u; s < params.n_sources; s = s + 1u) {
-        let src = sources[s];
-        let wave = waveform(src, params.time);
-        if (src.kind == 2u) {
-          if (dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT}) {
-            current = current - src.amp * wave;
-          }
-        } else {
-          if (i32(x) == nearest_cell(src.x) && i32(y) == nearest_cell(src.y)) {
-            current = current - src.amp * wave;
+      if (params.n_sources > 0u) {
+        let fx = f32(x);
+        let fy = f32(y);
+        let ix = i32(x);
+        let iy = i32(y);
+        for (var s = 0u; s < params.n_sources; s = s + 1u) {
+          let src = sources[s];
+          let hit = select(
+            ix == nearest_cell(src.x) && iy == nearest_cell(src.y),
+            dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT},
+            src.kind == 2u,
+          );
+          if (hit) {
+            current = current - src.amp * waveform(src, params.time);
           }
         }
       }
@@ -257,9 +281,7 @@ fn reverse_e(@builtin(global_invocation_id) gid: vec3u) {
       let d_hy = hy_ro[id] - hy_ro[at(x - 1u, y)];
       let d_hx = hx_ro[id] - hx_ro[at(x, y - 1u)];
       let curl = d_hy * node_x.z - d_hx * node_y.z;
-      if (coeff.x > 1e-5) {
-        value = (current - coeff.y * curl) / coeff.x;
-      }
+      value = coeff.x * current - coeff.y * curl;
     }
   }
   ez[id] = value;

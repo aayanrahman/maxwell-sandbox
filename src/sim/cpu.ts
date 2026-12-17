@@ -193,7 +193,7 @@ export class CpuSim {
         const curl = dHy * nodeX.invK - dHx * nodeY.invK;
         let ez = this.ez[id];
         if (ca === 0) ez = 0;
-        else ez = (ez - cb * curl) / ca;
+        else ez = ca * ez - cb * curl;
         this.ez[id] = ez;
       }
     }

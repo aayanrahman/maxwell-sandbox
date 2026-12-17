@@ -108,6 +108,7 @@ export async function startApp(
   canvas: HTMLCanvasElement,
   options: StartAppOptions = {},
 ): Promise<StartAppHandle | undefined> {
+  canvas.setAttribute('aria-label', '2D electromagnetic wave simulation');
   const q = new URLSearchParams(location.search);
   const budget = Number(canvas.dataset.grid) || 512;
   let scene = await initialScene(budget, options.presetOverride);
@@ -259,6 +260,13 @@ export async function startApp(
     const apt = Boolean(scene.apartment);
     ui.apt.hidden = !apt;
     ui.toy.hidden = apt;
+    ui.readout.hidden = !apt;
+    if (!apt) {
+      setTool(tool);
+    } else {
+      canvas.classList.remove('painting');
+      ui.ring.hidden = true;
+    }
     refreshReadout();
     markAptControls();
     ui.nameWrap.hidden = scene.params.preset !== 'text';
@@ -304,7 +312,10 @@ export async function startApp(
   };
 
   const moveRing = (e: PointerEvent) => {
-    if (!PAINT.includes(tool)) return;
+    if (!PAINT.includes(tool) || e.pointerType === 'touch' || scene.apartment) {
+      ui.ring.hidden = true;
+      return;
+    }
     const r = brushRadius(e.pointerType);
     const px = (r * canvas.clientWidth) / grid.width;
     ui.ring.hidden = false;
@@ -351,16 +362,20 @@ export async function startApp(
   canvas.addEventListener('gesturestart', blockGesture);
   canvas.addEventListener('gesturechange', blockGesture);
 
+  canvas.addEventListener('pointerleave', () => {
+    ui.ring.hidden = true;
+  });
+
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     demoCancelled = true;
     if (beamCtrl.isActive()) return;
+    e.preventDefault();
     if (scene.apartment) {
       onAptDown(e);
       return;
     }
     canvas.setPointerCapture(e.pointerId);
-    e.preventDefault();
     const p = cellOf(e);
     if (PAINT.includes(tool)) {
       const spec = brushSpec(tool);
@@ -437,18 +452,31 @@ export async function startApp(
     }
     if (!canvas.hasPointerCapture(e.pointerId)) return;
     const events = e.getCoalescedEvents?.() ?? [e];
-    const last = events[events.length - 1] ?? e;
-    const p = cellOf(last);
     if (stroke) {
       const radius = stroke.radius ?? brushRadius(e.pointerType);
+      const word = materialWord(stroke.material, stroke.epsR, stroke.sigma);
       const pts = stroke.points ?? [];
-      const prev = pts[pts.length - 1];
-      if (!prev || Math.hypot(p.x - prev[0], p.y - prev[1]) > radius * 0.35) {
-        if (pts.length < 8000) pts.push([p.x, p.y]);
-        backend.stampDisk(p.x, p.y, radius, materialWord(stroke.material, stroke.epsR, stroke.sigma));
+      const stepDist = Math.max(1, radius * 0.45);
+      for (const ev of events) {
+        const pt = cellOf(ev);
+        const prev = pts[pts.length - 1];
+        const dist = prev ? Math.hypot(pt.x - prev[0], pt.y - prev[1]) : Infinity;
+        if (dist <= radius * 0.35) continue;
+        if (prev) {
+          const steps = Math.max(1, Math.ceil(dist / stepDist));
+          for (let s = 1; s <= steps; s++) {
+            const t = s / steps;
+            backend.stampDisk(prev[0] + (pt.x - prev[0]) * t, prev[1] + (pt.y - prev[1]) * t, radius, word);
+          }
+        } else {
+          backend.stampDisk(pt.x, pt.y, radius, word);
+        }
+        if (pts.length < 8000) pts.push([pt.x, pt.y]);
       }
       return;
     }
+    const last = events[events.length - 1] ?? e;
+    const p = cellOf(last);
     if (!drag) return;
     const src = scene.sources[drag.index];
     if (!src) return;
@@ -572,7 +600,7 @@ export async function startApp(
   });
   const setPausedState = (next: boolean) => {
     paused = next;
-    ui.pause.textContent = paused ? 'Play' : 'Pause';
+    ui.pause.textContent = paused ? 'play' : 'pause';
     ui.pause.setAttribute('aria-pressed', paused ? 'true' : 'false');
     options.onPauseChange?.(paused);
   };
@@ -715,6 +743,7 @@ export async function startApp(
   window.addEventListener('keydown', onWindowKeyDown);
   const layoutCanvas = () => {
     const bar = lectureCtrl.isActive() ? 0 : ui.toolbar.getBoundingClientRect().height || 0;
+    document.documentElement.style.setProperty('--bar-h', `${Math.ceil(bar)}px`);
     const availW = window.innerWidth;
     const availH = Math.max(80, window.innerHeight - bar);
     const aspect = grid.width / grid.height;
@@ -926,6 +955,7 @@ export async function startApp(
         ui.sheet.hidden = true;
         ui.sheet.removeEventListener('submit', onSubmit);
         ui.sheetCancel.removeEventListener('click', onCancel);
+        window.removeEventListener('keydown', onKey);
         resolve(value);
       };
       const onSubmit = (ev: Event) => {
@@ -934,8 +964,15 @@ export async function startApp(
         finish(Number.isFinite(n) ? n : null);
       };
       const onCancel = () => finish(null);
+      const onKey = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          finish(null);
+        }
+      };
       ui.sheet.addEventListener('submit', onSubmit);
       ui.sheetCancel.addEventListener('click', onCancel);
+      window.addEventListener('keydown', onKey);
     });
 
   const imagePixel = (e: PointerEvent): Pt | null => {
@@ -1123,9 +1160,18 @@ export async function startApp(
     if (reader) {
       try {
         const rgba = await reader.call(backend);
-        const fw = canvas.width;
-        const fh = canvas.height;
-        if (rgba.length === fw * fh * 4) {
+        const cssW = Math.max(2, Math.floor(w));
+        const cssH = Math.max(2, Math.floor(h));
+        let fw = 0;
+        let fh = 0;
+        if (rgba.length === canvas.width * canvas.height * 4) {
+          fw = canvas.width;
+          fh = canvas.height;
+        } else if (rgba.length === cssW * cssH * 4) {
+          fw = cssW;
+          fh = cssH;
+        }
+        if (fw > 0 && fh > 0) {
           const tmp = document.createElement('canvas');
           tmp.width = fw;
           tmp.height = fh;
@@ -1275,9 +1321,9 @@ export async function startApp(
           }
         } else backend.step(n);
       }
+      frameN++;
+      if (frameN === 4 || frameN === 12 || frameN % 48 === 0) void sampleExposure();
     }
-    frameN++;
-    if (frameN % 24 === 0) void sampleExposure();
     lectureCtrl.onFrame(paused);
     paint();
     if (!document.body.dataset.ready) document.body.dataset.ready = '1';
@@ -1349,18 +1395,23 @@ async function initialScene(budget: number, presetOverride?: string): Promise<Sc
 function scaleScene(scene: Scene, w: number, h: number): Scene {
   const sx = w / scene.grid.width;
   const sy = h / scene.grid.height;
+  const sMin = Math.min(sx, sy);
   const map = (x: number, y: number): [number, number] => [x * sx, y * sy];
   return {
     ...scene,
     grid: { width: w, height: h },
+    params: {
+      ...scene.params,
+      cellsPerLambda: Math.max(10, Math.round(scene.params.cellsPerLambda * sMin)),
+    },
     shapes: scene.shapes.map((shape) => ({
       ...shape,
       x: shape.x * sx,
       y: shape.y * sy,
       w: shape.w !== undefined ? shape.w * sx : undefined,
       h: shape.h !== undefined ? shape.h * sy : undefined,
-      r: shape.r !== undefined ? shape.r * Math.min(sx, sy) : undefined,
-      radius: shape.radius !== undefined ? shape.radius * Math.min(sx, sy) : undefined,
+      r: shape.r !== undefined ? shape.r * sMin : undefined,
+      radius: shape.radius !== undefined ? shape.radius * sMin : undefined,
       points: shape.points?.map(([x, y]) => map(x, y)),
     })),
     sources: scene.sources.map((s) => ({
@@ -1369,6 +1420,8 @@ function scaleScene(scene: Scene, w: number, h: number): Scene {
       y: s.y * sy,
       x2: s.x2 !== undefined ? s.x2 * sx : undefined,
       y2: s.y2 !== undefined ? s.y2 * sy : undefined,
+      tau: s.tau !== undefined ? Math.max(4, s.tau * sMin) : undefined,
+      t0: s.t0 !== undefined ? s.t0 * sMin : undefined,
     })),
   };
 }
@@ -1485,6 +1538,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     jsonFile: root.querySelector<HTMLInputElement>('.json-file')!,
     saveJson: root.querySelector<HTMLButtonElement>('.save-json')!,
     exportPng: root.querySelector<HTMLButtonElement>('.export')!,
+    readout: root.querySelector<HTMLElement>('.readout')!,
     readoutScale: root.querySelector<HTMLElement>('.readout-scale')!,
     readoutNote: root.querySelector<HTMLElement>('.readout-note')!,
     readoutErr: root.querySelector<HTMLElement>('.readout-err')!,
@@ -1617,10 +1671,16 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
+let toastTimer = 0;
+
 function toast(ui: { toast: HTMLElement }, text: string) {
   ui.toast.textContent = text;
   ui.toast.classList.add('show');
-  window.setTimeout(() => ui.toast.classList.remove('show'), 1600);
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    ui.toast.classList.remove('show');
+    toastTimer = 0;
+  }, 1600);
 }
 
 /**
@@ -1705,7 +1765,7 @@ export function showWebGPUNotice(root: HTMLElement, detail?: string, extra?: str
     <div class="notice">
       <article>
         <h1>Maxwell <span>sandbox</span></h1>
-        <p>This page runs a real-time FDTD solver on <strong>WebGPU</strong>. Open it in Chrome, Edge, or Safari 18 or newer. In-app browsers, including the one inside X on many phones, often ship without WebGPU.</p>
+        <p>This page runs a real-time FDTD solver on <strong>WebGPU</strong> with a <strong>WebGL2</strong> float-texture fallback, and neither is available in this browser. Open it in Chrome, Edge, Firefox, or Safari 18 or newer. In-app browsers, including the one inside X on many phones, often restrict GPU access.</p>
         <p><a href="https://caniuse.com/webgpu">Where WebGPU works</a>. The floor-plan clip is in the repo: <a href="https://github.com/aayanrahman/maxwell-sandbox/blob/main/media/demo-1080.mp4">media/demo-1080.mp4</a>.</p>
         ${detail ? `<p><code>${escapeHtml(detail)}</code></p>` : ''}
         ${extra ? `<p><code>${escapeHtml(extra)}</code></p>` : ''}

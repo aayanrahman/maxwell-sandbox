@@ -90,8 +90,9 @@ body[data-chrome="minimal"] .stats {
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
+.readout[hidden],
 .readout:has(.readout-scale:empty):has(.readout-note:empty):has(.readout-err:empty) {
-  display: none;
+  display: none !important;
 }
 .readout-note:empty, .readout-err:empty, .readout-scale:empty { display: none; }
 .readout-err { white-space: pre-line; margin-top: 4px; color: var(--accent-bright); }
@@ -99,7 +100,7 @@ body[data-chrome="minimal"] .stats {
 
 .stats {
   left: 12px;
-  bottom: 74px;
+  bottom: calc(var(--bar-h, 52px) + 20px);
   font-size: 11px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
@@ -240,7 +241,19 @@ label.plan:hover {
   font-size: 16px;
 }
 
+button.tool:focus-visible,
+.act:focus-visible,
+select.preset:focus-visible,
+button.copy:focus-visible,
+.sheet button:focus-visible,
+.slider input[type="range"]:focus-visible,
+label.plan:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 button.tool[aria-pressed="true"],
+button.act[aria-pressed="true"],
 button.rewind[aria-pressed="true"],
 button.view[aria-pressed="true"],
 button.pause[aria-pressed="true"] {
@@ -405,7 +418,6 @@ body[data-chrome="minimal"] .toolbar button.lecture-toggle {
 
 @media (max-width: 720px) {
   .sub { display: none; }
-  .stats { bottom: 132px; }
   .toolbar {
     left: 8px;
     right: 8px;

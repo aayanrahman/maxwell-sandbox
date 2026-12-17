@@ -6,6 +6,7 @@ import { WebGPUUnavailableError, type CellSample, type GridConfig, type MaxwellB
 
 const PARAM_BYTES = 64;
 const SOURCE_STRIDE = 48;
+const MAX_STEP_BATCH = 32;
 
 /**
  * WebGPU TMz backend. One device, persistent field buffers, 16×16 workgroups.
@@ -33,9 +34,13 @@ export class WebGPUBackend implements MaxwellBackend {
   private disposed = false;
 
   private readonly paramBuf: GPUBuffer;
+  private readonly paramStride: number;
   private readonly paramData = new ArrayBuffer(PARAM_BYTES);
+  private readonly paramBytes: Uint8Array;
   private readonly paramU: Uint32Array;
   private readonly paramF: Float32Array;
+  private readonly stepParamBytes: Uint8Array;
+  private readonly stepParamView: DataView;
   private readonly pmlBuf: GPUBuffer;
   private readonly ezBuf: GPUBuffer;
   private readonly hxBuf: GPUBuffer;
@@ -45,6 +50,8 @@ export class WebGPUBackend implements MaxwellBackend {
   private readonly matBuf: GPUBuffer;
   private readonly srcBuf: GPUBuffer;
   private readonly persistBuf: GPUBuffer;
+  private readStaging: GPUBuffer | null = null;
+  private readBusy = false;
 
   private readonly hPipeline: GPUComputePipeline;
   private readonly ePipeline: GPUComputePipeline;
@@ -96,6 +103,7 @@ export class WebGPUBackend implements MaxwellBackend {
       src: GPUBuffer;
       persist: GPUBuffer;
     },
+    paramStride: number,
   ) {
     this.device = device;
     this.context = context;
@@ -105,6 +113,7 @@ export class WebGPUBackend implements MaxwellBackend {
     this.height = grid.height;
     this.material = new Uint32Array(grid.width * grid.height);
     this.paramBuf = buffers.param;
+    this.paramStride = paramStride;
     this.pmlBuf = buffers.pml;
     this.ezBuf = buffers.ez;
     this.hxBuf = buffers.hx;
@@ -126,10 +135,16 @@ export class WebGPUBackend implements MaxwellBackend {
     this.bgE = pipelines.bgE;
     this.bgP = pipelines.bgP;
     this.bgRender = pipelines.bgRender;
+    this.paramBytes = new Uint8Array(this.paramData);
     this.paramU = new Uint32Array(this.paramData);
     this.paramF = new Float32Array(this.paramData);
+    this.stepParamBytes = new Uint8Array(MAX_STEP_BATCH * paramStride);
+    this.stepParamView = new DataView(this.stepParamBytes.buffer);
     this.wgx = Math.ceil(grid.width / 16);
     this.wgy = Math.ceil(grid.height / 16);
+    this.device.lost.then(() => {
+      this.disposed = true;
+    });
     this.resize();
   }
 
@@ -171,7 +186,9 @@ export class WebGPUBackend implements MaxwellBackend {
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | extra,
       });
 
-    const paramBuf = field('params', PARAM_BYTES);
+    const paramAlign = Math.max(256, device.limits.minStorageBufferOffsetAlignment || 256);
+    const paramStride = Math.ceil(PARAM_BYTES / paramAlign) * paramAlign;
+    const paramBuf = field('params', MAX_STEP_BATCH * paramStride);
     const pml = buildPmlTables(grid.width, grid.height, grid.pml, grid.pml);
     const pmlBuf = field('pml', pml.data.byteLength);
     device.queue.writeBuffer(pmlBuf, 0, pml.data as unknown as BufferSource);
@@ -184,10 +201,10 @@ export class WebGPUBackend implements MaxwellBackend {
     const srcBuf = field('sources', MAX_SOURCES * SOURCE_STRIDE);
     const persistBuf = field('persist', n * 4);
 
-    const ro = (binding: number, visibility: GPUShaderStageFlags) => ({
+    const ro = (binding: number, visibility: GPUShaderStageFlags, hasDynamicOffset = false) => ({
       binding,
       visibility,
-      buffer: { type: 'read-only-storage' as const },
+      buffer: { type: 'read-only-storage' as const, ...(hasDynamicOffset ? { hasDynamicOffset: true } : {}) },
     });
     const rw = (binding: number) => ({
       binding,
@@ -197,7 +214,7 @@ export class WebGPUBackend implements MaxwellBackend {
 
     const group0 = device.createBindGroupLayout({
       label: 'params',
-      entries: [ro(0, GPUShaderStage.COMPUTE), ro(1, GPUShaderStage.COMPUTE)],
+      entries: [ro(0, GPUShaderStage.COMPUTE, true), ro(1, GPUShaderStage.COMPUTE)],
     });
     const groupH = device.createBindGroupLayout({
       label: 'h-fields',
@@ -211,7 +228,7 @@ export class WebGPUBackend implements MaxwellBackend {
     const groupDraw = device.createBindGroupLayout({
       label: 'draw',
       entries: [
-        ro(0, GPUShaderStage.FRAGMENT),
+        ro(0, GPUShaderStage.FRAGMENT, true),
         ro(1, GPUShaderStage.FRAGMENT),
         ro(2, GPUShaderStage.FRAGMENT),
         ro(3, GPUShaderStage.FRAGMENT),
@@ -221,13 +238,14 @@ export class WebGPUBackend implements MaxwellBackend {
     });
     const groupP = device.createBindGroupLayout({
       label: 'persist',
-      entries: [ro(0, GPUShaderStage.COMPUTE), ro(1, GPUShaderStage.COMPUTE), rw(2)],
+      entries: [ro(0, GPUShaderStage.COMPUTE, true), ro(1, GPUShaderStage.COMPUTE), rw(2)],
     });
 
+    const paramBinding = { buffer: paramBuf, offset: 0, size: PARAM_BYTES };
     const bg0 = device.createBindGroup({
       layout: group0,
       entries: [
-        { binding: 0, resource: { buffer: paramBuf } },
+        { binding: 0, resource: paramBinding },
         { binding: 1, resource: { buffer: pmlBuf } },
       ],
     });
@@ -255,7 +273,7 @@ export class WebGPUBackend implements MaxwellBackend {
     const bgRender = device.createBindGroup({
       layout: groupDraw,
       entries: [
-        { binding: 0, resource: { buffer: paramBuf } },
+        { binding: 0, resource: paramBinding },
         { binding: 1, resource: { buffer: ezBuf } },
         { binding: 2, resource: { buffer: matBuf } },
         { binding: 3, resource: { buffer: persistBuf } },
@@ -266,7 +284,7 @@ export class WebGPUBackend implements MaxwellBackend {
     const bgP = device.createBindGroup({
       layout: groupP,
       entries: [
-        { binding: 0, resource: { buffer: paramBuf } },
+        { binding: 0, resource: paramBinding },
         { binding: 1, resource: { buffer: ezBuf } },
         { binding: 2, resource: { buffer: persistBuf } },
       ],
@@ -326,6 +344,7 @@ export class WebGPUBackend implements MaxwellBackend {
         bgRender,
       },
       { param: paramBuf, pml: pmlBuf, ez: ezBuf, hx: hxBuf, hy: hyBuf, psiH: psiHBuf, psiE: psiEBuf, mat: matBuf, src: srcBuf, persist: persistBuf },
+      paramStride,
     );
     const info = adapter.info;
     backend.deviceName = [info?.vendor, info?.architecture, info?.device].filter(Boolean).join(' ');
@@ -385,23 +404,35 @@ export class WebGPUBackend implements MaxwellBackend {
 
   step(n: number) {
     if (this.disposed || n <= 0) return;
-    for (let i = 0; i < n; i++) {
-      this.time += this.dt;
-      this.writeParams();
+    let remaining = n;
+    while (remaining > 0) {
+      const batch = Math.min(remaining, MAX_STEP_BATCH);
+      remaining -= batch;
+      this.fillParams();
+      for (let i = 0; i < batch; i++) {
+        this.time += this.dt;
+        const off = i * this.paramStride;
+        this.stepParamBytes.set(this.paramBytes, off);
+        this.stepParamView.setFloat32(off + 24, this.time, true);
+      }
+      this.device.queue.writeBuffer(this.paramBuf, 0, this.stepParamBytes.buffer, 0, batch * this.paramStride);
       const enc = this.device.createCommandEncoder();
       const pass = enc.beginComputePass();
-      pass.setPipeline(this.hPipeline);
-      pass.setBindGroup(0, this.bg0);
-      pass.setBindGroup(1, this.bgH);
-      pass.dispatchWorkgroups(this.wgx, this.wgy);
-      pass.setPipeline(this.ePipeline);
-      pass.setBindGroup(0, this.bg0);
-      pass.setBindGroup(1, this.bgEmpty);
-      pass.setBindGroup(2, this.bgE);
-      pass.dispatchWorkgroups(this.wgx, this.wgy);
-      pass.setPipeline(this.pPipeline);
-      pass.setBindGroup(0, this.bgP);
-      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      for (let i = 0; i < batch; i++) {
+        const dyn = i * this.paramStride;
+        pass.setPipeline(this.hPipeline);
+        pass.setBindGroup(0, this.bg0, [dyn]);
+        pass.setBindGroup(1, this.bgH);
+        pass.dispatchWorkgroups(this.wgx, this.wgy);
+        pass.setPipeline(this.ePipeline);
+        pass.setBindGroup(0, this.bg0, [dyn]);
+        pass.setBindGroup(1, this.bgEmpty);
+        pass.setBindGroup(2, this.bgE);
+        pass.dispatchWorkgroups(this.wgx, this.wgy);
+        pass.setPipeline(this.pPipeline);
+        pass.setBindGroup(0, this.bgP, [dyn]);
+        pass.dispatchWorkgroups(this.wgx, this.wgy);
+      }
       pass.end();
       this.device.queue.submit([enc.finish()]);
     }
@@ -413,34 +444,54 @@ export class WebGPUBackend implements MaxwellBackend {
    */
   stepBackward(n: number) {
     if (this.disposed || n <= 0) return;
-    for (let i = 0; i < n; i++) {
+    let remaining = n;
+    while (remaining > 0) {
       if (this.time < this.dt * 0.5) {
         this.time = 0;
         return;
       }
-      this.writeParams();
+      const maxSteps = Math.min(remaining, MAX_STEP_BATCH);
+      this.fillParams();
+      let batch = 0;
+      for (let i = 0; i < maxSteps; i++) {
+        if (this.time < this.dt * 0.5) {
+          this.time = 0;
+          break;
+        }
+        const off = batch * this.paramStride;
+        this.stepParamBytes.set(this.paramBytes, off);
+        this.stepParamView.setFloat32(off + 24, this.time, true);
+        batch++;
+        this.time -= this.dt;
+        if (this.time < this.dt * 0.5) this.time = 0;
+      }
+      if (batch === 0) return;
+      remaining -= batch;
+      this.device.queue.writeBuffer(this.paramBuf, 0, this.stepParamBytes.buffer, 0, batch * this.paramStride);
       const enc = this.device.createCommandEncoder();
       const pass = enc.beginComputePass();
-      pass.setPipeline(this.revEPipeline);
-      pass.setBindGroup(0, this.bg0);
-      pass.setBindGroup(1, this.bgEmpty);
-      pass.setBindGroup(2, this.bgE);
-      pass.dispatchWorkgroups(this.wgx, this.wgy);
-      pass.setPipeline(this.revHPipeline);
-      pass.setBindGroup(0, this.bg0);
-      pass.setBindGroup(1, this.bgH);
-      pass.dispatchWorkgroups(this.wgx, this.wgy);
-      pass.setPipeline(this.pPipeline);
-      pass.setBindGroup(0, this.bgP);
-      pass.dispatchWorkgroups(this.wgx, this.wgy);
+      for (let i = 0; i < batch; i++) {
+        const dyn = i * this.paramStride;
+        pass.setPipeline(this.revEPipeline);
+        pass.setBindGroup(0, this.bg0, [dyn]);
+        pass.setBindGroup(1, this.bgEmpty);
+        pass.setBindGroup(2, this.bgE);
+        pass.dispatchWorkgroups(this.wgx, this.wgy);
+        pass.setPipeline(this.revHPipeline);
+        pass.setBindGroup(0, this.bg0, [dyn]);
+        pass.setBindGroup(1, this.bgH);
+        pass.dispatchWorkgroups(this.wgx, this.wgy);
+        pass.setPipeline(this.pPipeline);
+        pass.setBindGroup(0, this.bgP, [dyn]);
+        pass.dispatchWorkgroups(this.wgx, this.wgy);
+      }
       pass.end();
       this.device.queue.submit([enc.finish()]);
-      this.time -= this.dt;
-      if (this.time < this.dt * 0.5) this.time = 0;
     }
   }
 
   resetFields() {
+    if (this.disposed) return;
     const enc = this.device.createCommandEncoder();
     enc.clearBuffer(this.ezBuf);
     enc.clearBuffer(this.hxBuf);
@@ -469,7 +520,7 @@ export class WebGPUBackend implements MaxwellBackend {
       ],
     });
     pass.setPipeline(this.renderPipeline);
-    pass.setBindGroup(0, this.bgRender);
+    pass.setBindGroup(0, this.bgRender, [0]);
     pass.draw(3);
     pass.end();
     this.device.queue.submit([enc.finish()]);
@@ -509,7 +560,7 @@ export class WebGPUBackend implements MaxwellBackend {
       ],
     });
     pass.setPipeline(this.renderPipeline);
-    pass.setBindGroup(0, this.bgRender);
+    pass.setBindGroup(0, this.bgRender, [0]);
     pass.draw(3);
     pass.end();
     const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
@@ -540,39 +591,48 @@ export class WebGPUBackend implements MaxwellBackend {
     return out;
   }
 
+  private async readFloatBuffer(src: GPUBuffer): Promise<Float32Array> {
+    if (this.disposed) throw new Error('device disposed');
+    const size = src.size;
+    const shared = !this.readBusy;
+    if (shared) {
+      this.readBusy = true;
+      if (!this.readStaging || this.readStaging.size !== size) {
+        this.readStaging?.destroy();
+        this.readStaging = this.device.createBuffer({
+          label: 'readback',
+          size,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+      }
+    }
+    const staging = shared
+      ? this.readStaging!
+      : this.device.createBuffer({
+          size,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+    try {
+      const enc = this.device.createCommandEncoder();
+      enc.copyBufferToBuffer(src, 0, staging, 0, size);
+      this.device.queue.submit([enc.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      const out = new Float32Array(size / 4);
+      out.set(new Float32Array(staging.getMappedRange()));
+      staging.unmap();
+      return out;
+    } finally {
+      if (shared) this.readBusy = false;
+      else staging.destroy();
+    }
+  }
+
   async readEz(): Promise<Float32Array> {
-    const size = this.ezBuf.size;
-    const staging = this.device.createBuffer({
-      size,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    const enc = this.device.createCommandEncoder();
-    enc.copyBufferToBuffer(this.ezBuf, 0, staging, 0, size);
-    this.device.queue.submit([enc.finish()]);
-    await staging.mapAsync(GPUMapMode.READ);
-    const out = new Float32Array(size / 4);
-    out.set(new Float32Array(staging.getMappedRange()));
-    staging.unmap();
-    staging.destroy();
-    return out;
+    return this.readFloatBuffer(this.ezBuf);
   }
 
   async readEnergy(): Promise<Float32Array> {
-    if (this.disposed) throw new Error('device disposed');
-    const size = this.persistBuf.size;
-    const staging = this.device.createBuffer({
-      size,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    const enc = this.device.createCommandEncoder();
-    enc.copyBufferToBuffer(this.persistBuf, 0, staging, 0, size);
-    this.device.queue.submit([enc.finish()]);
-    await staging.mapAsync(GPUMapMode.READ);
-    const out = new Float32Array(size / 4);
-    out.set(new Float32Array(staging.getMappedRange()));
-    staging.unmap();
-    staging.destroy();
-    return out;
+    return this.readFloatBuffer(this.persistBuf);
   }
 
   async sampleCells(coords: ReadonlyArray<{ x: number; y: number }>): Promise<CellSample[]> {
@@ -625,6 +685,8 @@ export class WebGPUBackend implements MaxwellBackend {
     if (this.disposed) return;
     this.disposed = true;
     this.shotTex?.destroy();
+    this.readStaging?.destroy();
+    this.readStaging = null;
     for (const buf of [
       this.paramBuf,
       this.pmlBuf,
@@ -643,17 +705,20 @@ export class WebGPUBackend implements MaxwellBackend {
   }
 
   private uploadDirty(dirty: { x0: number; y0: number; x1: number; y1: number; touched: boolean }) {
-    if (!dirty.touched) return;
-    for (let y = dirty.y0; y <= dirty.y1; y++) {
-      const start = y * this.width + dirty.x0;
-      const count = dirty.x1 - dirty.x0 + 1;
-      const copy = new Uint32Array(this.material.subarray(start, start + count));
-      this.device.queue.writeBuffer(this.matBuf, start * 4, copy as unknown as BufferSource);
-    }
+    if (this.disposed || !dirty.touched) return;
+    const start = dirty.y0 * this.width;
+    const count = (dirty.y1 - dirty.y0 + 1) * this.width;
+    this.device.queue.writeBuffer(
+      this.matBuf,
+      start * 4,
+      this.material.buffer,
+      this.material.byteOffset + start * 4,
+      count * 4,
+    );
   }
 
   /** `time` is the timestamp of the Ez field just produced (the value sources were evaluated at). */
-  private writeParams() {
+  private fillParams() {
     this.paramU[0] = this.width;
     this.paramU[1] = this.height;
     this.paramU[2] = this.width;
@@ -670,6 +735,10 @@ export class WebGPUBackend implements MaxwellBackend {
     this.paramU[11] = this.view.cmap ?? (this.view.mode === 'energy' ? 0 : 2);
     this.paramF[12] = this.view.lo ?? -32;
     this.paramF[13] = this.view.hi ?? (this.view.mode === 'energy' ? -6 : 0.25);
+  }
+
+  private writeParams() {
+    this.fillParams();
     this.device.queue.writeBuffer(this.paramBuf, 0, this.paramData);
   }
 }

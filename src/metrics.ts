@@ -146,35 +146,55 @@ export function energyExposure(
   height: number,
   pml: number,
 ): { lo: number; hi: number } {
-  const step = width > 700 ? 4 : 2;
-  const vals: number[] = [];
   const y1 = Math.max(pml, height - pml);
   const x1 = Math.max(pml, width - pml);
+  const spanX = Math.max(1, x1 - pml);
+  const spanY = Math.max(1, y1 - pml);
+  const step = Math.max(2, Math.floor(Math.sqrt((spanX * spanY) / 4096)));
+  const maxSamples = Math.ceil(spanX / step) * Math.ceil(spanY / step);
+  const buf = new Float32Array(maxSamples);
+  let count = 0;
   for (let y = pml; y < y1; y += step) {
     const row = y * width;
     for (let x = pml; x < x1; x += step) {
       const p = field[row + x];
-      if (p > 1e-6) vals.push(powerDb(p));
+      if (p > 1e-6) buf[count++] = powerDb(p);
     }
   }
-  if (vals.length < 24) return { lo: -32, hi: -8 };
-  return exposureWindow(vals);
+  if (count < 24) return { lo: -32, hi: -8 };
+  const sorted = buf.subarray(0, count).sort();
+  let lo = sorted[Math.floor(0.08 * (count - 1))];
+  let hi = sorted[Math.floor(0.98 * (count - 1))];
+  if (!(hi > lo)) {
+    const mid = (hi + lo) / 2;
+    lo = mid - 4;
+    hi = mid + 4;
+  } else if (hi - lo < 6) {
+    const mid = (hi + lo) / 2;
+    lo = mid - 3;
+    hi = mid + 3;
+  }
+  return { lo, hi };
 }
 
 /** p98 of |Ez| inside the interior. The diverging map saturates here. */
 export function ezExposure(field: ArrayLike<number>, width: number, height: number, pml: number): number {
-  const step = width > 700 ? 4 : 2;
-  const vals: number[] = [];
   const y1 = Math.max(pml, height - pml);
   const x1 = Math.max(pml, width - pml);
+  const spanX = Math.max(1, x1 - pml);
+  const spanY = Math.max(1, y1 - pml);
+  const step = Math.max(2, Math.floor(Math.sqrt((spanX * spanY) / 4096)));
+  const maxSamples = Math.ceil(spanX / step) * Math.ceil(spanY / step);
+  const buf = new Float32Array(maxSamples);
+  let count = 0;
   for (let y = pml; y < y1; y += step) {
     const row = y * width;
     for (let x = pml; x < x1; x += step) {
       const a = Math.abs(field[row + x]);
-      if (a > 1e-4) vals.push(a);
+      if (a > 1e-4) buf[count++] = a;
     }
   }
-  if (vals.length < 24) return 0.25;
-  vals.sort((a, b) => a - b);
-  return Math.max(1e-3, vals[Math.floor(0.98 * (vals.length - 1))]);
+  if (count < 24) return 0.25;
+  const sorted = buf.subarray(0, count).sort();
+  return Math.max(1e-3, sorted[Math.floor(0.98 * (count - 1))]);
 }

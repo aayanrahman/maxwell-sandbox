@@ -80,6 +80,9 @@ export class WebGL2Backend implements MaxwellBackend {
   private readonly matTex: WebGLTexture;
   private readonly pmlTex: WebGLTexture;
   private readonly srcTex: WebGLTexture;
+  private readF32: Float32Array | null = null;
+  private readU16: Uint16Array | null = null;
+  private readonly onContextLost: (e: Event) => void;
 
   private constructor(
     gl: WebGL2RenderingContext,
@@ -127,6 +130,11 @@ export class WebGL2Backend implements MaxwellBackend {
     this.uploadPml(grid.pml);
     this.uploadSources([]);
     this.bindStaticState();
+    this.onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.disposed = true;
+    };
+    this.canvas.addEventListener('webglcontextlost', this.onContextLost);
     this.resize();
   }
 
@@ -257,13 +265,24 @@ export class WebGL2Backend implements MaxwellBackend {
   }
 
   async readEz(): Promise<Float32Array> {
+    if (this.disposed) throw new Error('context disposed');
     const mrt = this.ePing.pair[this.ePing.read];
-    return readRed(this.gl, mrt.fbo, this.fmt, this.width, this.height);
+    return this.readRed(mrt.fbo);
   }
 
   async readEnergy(): Promise<Float32Array> {
+    if (this.disposed) throw new Error('context disposed');
     const mrt = this.pPing.pair[this.pPing.read];
-    return readRed(this.gl, mrt.fbo, this.fmt, this.width, this.height);
+    return this.readRed(mrt.fbo);
+  }
+
+  private readRed(fbo: WebGLFramebuffer): Float32Array {
+    const n = this.width * this.height;
+    if (!this.readF32 || this.readF32.length !== n * 4) this.readF32 = new Float32Array(n * 4);
+    if (this.fmt.name === 'rgba16f' && (!this.readU16 || this.readU16.length !== n * 4)) {
+      this.readU16 = new Uint16Array(n * 4);
+    }
+    return readRed(this.gl, fbo, this.fmt, this.width, this.height, this.readF32, this.readU16 ?? undefined);
   }
 
   async sampleCells(coords: ReadonlyArray<{ x: number; y: number }>): Promise<CellSample[]> {
@@ -311,6 +330,9 @@ export class WebGL2Backend implements MaxwellBackend {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    this.readF32 = null;
+    this.readU16 = null;
     const gl = this.gl;
     const textures = new Set<WebGLTexture>();
     const fbos = new Set<WebGLFramebuffer>();
@@ -545,13 +567,10 @@ export class WebGL2Backend implements MaxwellBackend {
   }
 
   private uploadDirty(dirty: { x0: number; y0: number; x1: number; y1: number; touched: boolean }) {
-    if (!dirty.touched) return;
-    for (let y = dirty.y0; y <= dirty.y1; y++) {
-      const start = y * this.width + dirty.x0;
-      const count = dirty.x1 - dirty.x0 + 1;
-      const copy = new Uint32Array(this.material.subarray(start, start + count));
-      this.uploadMaterial(copy, dirty.x0, y, count, 1);
-    }
+    if (this.disposed || !dirty.touched) return;
+    const rows = dirty.y1 - dirty.y0 + 1;
+    const start = dirty.y0 * this.width;
+    this.uploadMaterial(this.material.subarray(start, start + rows * this.width), 0, dirty.y0, this.width, rows);
   }
 }
 
@@ -691,6 +710,8 @@ function readRed(
   fmt: FloatFmt,
   width: number,
   height: number,
+  scratchF32?: Float32Array,
+  scratchU16?: Uint16Array,
 ): Float32Array {
   while (gl.getError() !== gl.NO_ERROR) {
     /* clear */
@@ -700,20 +721,20 @@ function readRed(
   const n = width * height;
   const out = new Float32Array(n);
   if (fmt.name === 'rgba32f') {
-    const buf = new Float32Array(n * 4);
+    const buf = scratchF32 && scratchF32.length === n * 4 ? scratchF32 : new Float32Array(n * 4);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, buf);
     const err = gl.getError();
     if (err !== gl.NO_ERROR) throw new Error(`readPixels rgba32f failed (${err.toString(16)}).`);
     for (let i = 0; i < n; i++) out[i] = buf[i * 4];
     return out;
   }
-  const asFloat = new Float32Array(n * 4);
+  const asFloat = scratchF32 && scratchF32.length === n * 4 ? scratchF32 : new Float32Array(n * 4);
   gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, asFloat);
   if (gl.getError() === gl.NO_ERROR) {
     for (let i = 0; i < n; i++) out[i] = asFloat[i * 4];
     return out;
   }
-  const half = new Uint16Array(n * 4);
+  const half = scratchU16 && scratchU16.length === n * 4 ? scratchU16 : new Uint16Array(n * 4);
   gl.readPixels(0, 0, width, height, gl.RGBA, gl.HALF_FLOAT, half);
   const err = gl.getError();
   if (err !== gl.NO_ERROR) throw new Error(`readPixels rgba16f failed (${err.toString(16)}).`);
