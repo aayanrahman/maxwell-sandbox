@@ -1,0 +1,196 @@
+/* Microwave oven demo styles built on src/ui-kit/tokens.css */
+
+.mw-root {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-void, #05070c);
+  color: var(--text-primary, #f1f5f9);
+  font-family: var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.mw-stage {
+  position: relative;
+  width: min(84vmin, 740px);
+  height: min(84vmin, 740px);
+  border-radius: var(--radius-md, 12px);
+  overflow: hidden;
+  background: var(--bg-void, #05070c);
+  box-shadow: var(--shadow-lg);
+}
+
+.mw-stage #sim,
+.mw-stage #mw-overlay {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+
+.mw-stage #sim {
+  z-index: var(--z-canvas, 1);
+  cursor: grab;
+}
+
+.mw-stage #sim.mw-dragging {
+  cursor: grabbing;
+}
+
+.mw-stage #mw-overlay {
+  z-index: var(--z-overlay, 2);
+  pointer-events: none;
+  background: transparent;
+}
+
+/* Compact live telemetry pills centered below the top demoChrome bar */
+.mw-hud-top {
+  position: fixed;
+  top: max(62px, calc(env(safe-area-inset-top) + 56px));
+  left: 16px;
+  right: 16px;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.mw-caption {
+  text-align: center;
+  font-size: var(--text-base, 14px);
+  font-weight: 500;
+  color: var(--text-primary, #f1f5f9);
+  letter-spacing: -0.005em;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.92);
+}
+
+.mw-metrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs, 11px);
+  font-variant-numeric: tabular-nums;
+}
+
+.mw-pill {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill, 9999px);
+  color: var(--text-secondary, #94a3b8);
+  white-space: nowrap;
+}
+
+.mw-pill strong {
+  color: var(--text-primary, #f1f5f9);
+  font-weight: 600;
+}
+
+.mw-pill-accent {
+  background: var(--accent-warm-dim, rgba(251, 146, 60, 0.14));
+  color: #fde68a;
+}
+
+.mw-pill-accent strong {
+  color: var(--status-soon, #fbbf24);
+}
+
+.mw-pill[hidden] {
+  display: none;
+}
+
+/* Bottom big-control dock */
+.mw-dock {
+  position: fixed;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-chrome, 20);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 8px 10px;
+  border-radius: var(--radius-lg, 16px);
+  touch-action: manipulation;
+}
+
+.mw-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mw-sep {
+  width: 1px;
+  height: 24px;
+  background: var(--glass-border-strong, rgba(255, 255, 255, 0.16));
+  margin: 0 2px;
+}
+
+.mw-btn {
+  height: 38px;
+  padding: 0 13px;
+  border-radius: var(--radius-sm, 8px);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mw-btn-food[aria-pressed="true"] {
+  background: var(--status-soon, #fbbf24);
+  border-color: transparent;
+  color: var(--text-inverse, #05070c);
+}
+
+.mw-btn-toggle[aria-pressed="true"] {
+  background: var(--accent, #38bdf8);
+  border-color: transparent;
+  color: var(--text-inverse, #05070c);
+}
+
+@media (max-width: 760px) {
+  .mw-stage {
+    width: min(94vw, 58vh);
+    height: min(94vw, 58vh);
+    margin-top: 28px;
+    margin-bottom: 58px;
+  }
+
+  .mw-hud-top {
+    top: max(58px, calc(env(safe-area-inset-top) + 52px));
+    gap: 5px;
+  }
+
+  .mw-caption {
+    font-size: 12px;
+  }
+
+  .mw-dock {
+    width: calc(100vw - 16px);
+    padding: 6px;
+    gap: 6px;
+  }
+
+  .mw-sep {
+    display: none;
+  }
+
+  .mw-btn {
+    height: 36px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+}

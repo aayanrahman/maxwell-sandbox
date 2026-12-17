@@ -119,13 +119,17 @@ const DEFAULT_DEMOS: DemoDefinition[] = [
     hook: 'Standing-wave hot and cold spots trapped inside a metal oven.',
     explainer:
       'Waves fed into a closed metallic box reflect off every wall and interfere with themselves, locking into stationary resonant modes—why microwave ovens need a turntable to heat food evenly.',
-    tag: 'Resonator',
+    tag: '2.45 GHz · Live',
     href: '?demo=microwave',
     match: { param: 'demo', value: 'microwave' },
-    status: 'coming-soon',
+    status: 'live',
     preview: 'microwave',
     colormap: 'inferno',
     ogImage: 'og/microwave.png',
+    mount: async (root, canvas) => {
+      const { startMicrowaveDemo } = await import('./microwave');
+      return startMicrowaveDemo(root, canvas);
+    },
   },
   {
     id: 'stealth',
