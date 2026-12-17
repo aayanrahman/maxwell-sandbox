@@ -86,7 +86,9 @@ if (initialParams.get('selftest') === '1') {
     const hideChrome = q.get('capture') === '1' || q.get('tight') === '1';
 
     if (route.demo.mount) {
-      const cleanup = await route.demo.mount(root, canvas);
+      const mounted = await route.demo.mount(root, canvas);
+      const cleanup = typeof mounted === 'function' ? mounted : mounted?.dispose;
+      const custom = typeof mounted === 'object' && mounted ? mounted : null;
       if (seq !== navSeq) {
         cleanup?.();
         return;
@@ -97,10 +99,12 @@ if (initialParams.get('selftest') === '1') {
         chrome = mountDemoChrome(root, {
           demo: route.demo,
           onBack: goHome,
-          isPaused: () => false,
-          togglePause: () => false,
-          copyShareLink: () => copyPending(Promise.resolve(location.href)),
+          isPaused: () => custom?.isPaused?.() ?? false,
+          togglePause: () => custom?.togglePause?.() ?? false,
+          copyShareLink: () =>
+            custom?.copyShareLink ? custom.copyShareLink() : copyPending(Promise.resolve(location.href)),
         });
+        custom?.setChrome?.(chrome);
       }
       activeView = {
         dispose() {

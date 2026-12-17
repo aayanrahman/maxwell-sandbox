@@ -18,6 +18,14 @@ export interface DemoRouteMatch {
   value: string;
 }
 
+export interface CustomDemoHandle {
+  dispose: () => void;
+  isPaused?: () => boolean;
+  togglePause?: () => boolean;
+  copyShareLink?: () => Promise<boolean>;
+  setChrome?: (chrome: { setStatus: (text: string) => void; syncPaused: (paused: boolean) => void }) => void;
+}
+
 export interface DemoDefinition {
   id: string;
   title: string;
@@ -36,7 +44,7 @@ export interface DemoDefinition {
   /** Path relative to site base for OG/Twitter card image. */
   ogImage: string;
   /** Optional custom mount hook for demos that ship their own interactive runtime. */
-  mount?: (root: HTMLElement, canvas: HTMLCanvasElement) => Promise<(() => void) | void>;
+  mount?: (root: HTMLElement, canvas: HTMLCanvasElement) => Promise<(() => void) | CustomDemoHandle | void>;
 }
 
 const DEFAULT_DEMOS: DemoDefinition[] = [
@@ -166,16 +174,20 @@ const DEFAULT_DEMOS: DemoDefinition[] = [
   {
     id: 'studio',
     title: 'Maxwell Studio',
-    hook: 'Compose lenses, waveguides, and custom optical benches.',
+    hook: 'Design antennas, filters, and waveguides with S11 and far-field analysis.',
     explainer:
-      'A streamlined authoring workspace for snapping geometric optics, dielectric prisms, parabolic mirrors, and multi-source experiments together.',
-    tag: 'Authoring',
+      'A fast 2D TMz electromagnetic design studio. Drop shapes, materials, and a port onto a real-unit mm grid, then click Analyze for S11 return loss, resonance markers, and a 360° far-field radiation pattern.',
+    tag: 'EM Studio · Live',
     href: '?mode=studio',
     match: { param: 'mode', value: 'studio' },
-    status: 'coming-soon',
+    status: 'live',
     preview: 'studio',
-    colormap: 'viridis',
+    colormap: 'lab',
     ogImage: 'og/studio.png',
+    mount: async (root, canvas) => {
+      const { mountStudio } = await import('../studio/studioApp');
+      return mountStudio(root, canvas);
+    },
   },
 ];
 
