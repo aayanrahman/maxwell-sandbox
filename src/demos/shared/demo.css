@@ -1,0 +1,267 @@
+/* Scoped styles for hero demo docks, captions, and telemetry cards.
+ * Built directly on src/ui-kit/tokens.css variables and .uk-glass / .uk-btn / .uk-slider primitives. */
+
+.hd-overlay {
+  position: fixed;
+  z-index: var(--z-overlay);
+  pointer-events: none;
+  background: transparent;
+  display: block;
+}
+
+.hd-telemetry {
+  position: fixed;
+  top: max(60px, calc(env(safe-area-inset-top) + 48px));
+  right: 12px;
+  z-index: var(--z-chrome);
+  min-width: 198px;
+  padding: 12px 14px;
+  pointer-events: auto;
+  transition: opacity var(--dur-slow) var(--ease-out);
+}
+
+.hd-tel-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.hd-tel-value {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.hd-tel-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* One-line plain-English caption pill */
+.hd-caption {
+  position: fixed;
+  left: 50%;
+  bottom: max(64px, calc(env(safe-area-inset-bottom) + 58px));
+  transform: translateX(-50%);
+  z-index: var(--z-chrome);
+  max-width: min(760px, calc(100vw - 28px));
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--text-primary);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  transition:
+    bottom var(--dur-slow) var(--ease-out),
+    opacity var(--dur-slow) var(--ease-out);
+}
+
+body.ui-idle .hd-caption {
+  bottom: max(18px, env(safe-area-inset-bottom));
+}
+
+/* Bottom floating control dock (auto-hides with body.ui-idle via .uk-auto-hide) */
+.hd-dock {
+  position: fixed;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: var(--z-chrome);
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: calc(100vw - 20px);
+  padding: 5px 8px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+body.ui-idle .hd-dock {
+  transform: translate(-50%, 10px);
+}
+
+.hd-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.hd-dock .uk-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.hd-seg .uk-btn {
+  border-color: transparent;
+  background: transparent;
+  height: 28px;
+  padding: 0 9px;
+}
+
+.hd-seg .uk-btn[aria-pressed="true"] {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.hd-dock .uk-slider {
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.03);
+  height: 32px;
+  gap: 7px;
+}
+
+.hd-dock .uk-slider input[type="range"] {
+  width: 88px;
+}
+
+.hd-dock .uk-slider__value {
+  font-family: var(--font-mono);
+  min-width: 3.9em;
+  font-size: 11.5px;
+}
+
+/* Signal bars widget (Faraday Cage) */
+.hd-bars-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.hd-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 28px;
+}
+
+.hd-bar {
+  width: 8px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  transition: background var(--dur-fast) var(--ease-std);
+}
+
+.hd-bar.on-good { background: var(--status-live); }
+.hd-bar.on-warn { background: var(--accent-warm); }
+.hd-bar.on-bad  { background: #f87171; }
+
+/* RCS Polar Plot widget (Stealth vs Cow) */
+.hd-polar-card {
+  width: 248px;
+  padding: 12px 13px;
+}
+
+.hd-polar-canvas {
+  display: block;
+  width: 220px;
+  height: 220px;
+  margin: 6px auto 0;
+}
+
+.hd-rcs-compare {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--glass-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hd-rcs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.hd-rcs-row strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.hd-rcs-verdict {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: rgba(251, 146, 60, 0.12);
+  border: 1px solid rgba(251, 146, 60, 0.30);
+  color: #fed7aa;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 550;
+  text-align: center;
+}
+
+.hd-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+
+body.present-mode .hd-dock,
+body.present-mode .hd-caption {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (max-width: 820px) {
+  .hd-telemetry {
+    top: max(52px, calc(env(safe-area-inset-top) + 44px));
+    right: 8px;
+    min-width: 158px;
+    padding: 9px 11px;
+  }
+  .hd-polar-card {
+    width: 186px;
+    padding: 9px;
+  }
+  .hd-polar-canvas {
+    width: 166px;
+    height: 166px;
+  }
+  .hd-caption {
+    white-space: normal;
+    border-radius: var(--radius-md);
+    font-size: 12px;
+    bottom: max(112px, calc(env(safe-area-inset-bottom) + 104px));
+  }
+  .hd-dock {
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    gap: 6px;
+    bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .hd-dock .uk-slider input[type="range"] {
+    width: 78px;
+  }
+}
