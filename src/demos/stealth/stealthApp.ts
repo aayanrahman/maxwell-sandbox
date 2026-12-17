@@ -124,7 +124,16 @@ export async function mountStealthDemo(
     },
   });
 
-  stage.dock.append(targetSeg, yawSlider.el, viewSeg, fireBtn);
+  const link3dBtn = createButton({
+    label: '3D View →',
+    title: 'Open the 3D FDTD EM wind tunnel (?mode=cow)',
+    onClick: () => {
+      const t = activeTarget === 'stealth' ? 'jet' : 'cow';
+      window.location.href = `?mode=cow&target=${t}`;
+    },
+  });
+
+  stage.dock.append(targetSeg, yawSlider.el, viewSeg, fireBtn, link3dBtn);
 
   let stepsSincePulse = 0;
   // Enough steps for pulse to hit target, scatter across probe ring, and clear cleanly

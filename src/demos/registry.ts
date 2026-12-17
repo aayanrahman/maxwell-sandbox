@@ -149,11 +149,11 @@ const DEFAULT_DEMOS: DemoDefinition[] = [
   },
   {
     id: 'stealth',
-    title: 'Stealth vs. Cow',
-    hook: 'Faceted stealth plates deflect radar away; rounded targets light up.',
+    title: 'Stealth vs. Cow (2D)',
+    hook: '2D TF/SF radar field view: faceted stealth plates deflect waves away; rounded targets echo back.',
     explainer:
-      'Exact 1D+2D Total-Field / Scattered-Field (TF/SF) radar cross-section solver with a 180-angle bistatic probe ring. Swept flat metal facets bounce a nose-on radar pulse sideways so almost nothing returns at 180°, while a rounded hydrated Holstein cow silhouette (εᵣ = 40, σ = 0.45) beams a strong specular echo straight back to the receiver.',
-    tag: 'Radar Cross-Section · Live',
+      '2D Total-Field / Scattered-Field (TF/SF) companion to the 3D Radar Cow wind tunnel (?mode=cow), with a live 180-angle bistatic probe ring. Swept flat metal facets bounce a nose-on radar pulse sideways so almost nothing returns at 180°, while a rounded hydrated Holstein cow silhouette (εᵣ = 40, σ = 0.45) beams a strong specular echo straight back to the receiver.',
+    tag: '2D RCS · Live',
     href: '?demo=stealth',
     match: { param: 'demo', value: 'stealth' },
     status: 'live',
