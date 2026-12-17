@@ -256,9 +256,18 @@ export class CpuSim {
           }
         }
       } else {
-        const i = Math.round(src.x);
-        const j = Math.round(src.y);
-        if (i >= 0 && j >= 0 && i < w && j < h) this.addSource(i, j, sign * src.amplitude * wave);
+        const cx = Math.round(src.x);
+        const cy = Math.round(src.y);
+        for (let dy = -1; dy <= 1; dy++) {
+          const wy = dy === 0 ? 0.5 : 0.25;
+          const j = cy + dy;
+          if (j < 0 || j >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const wx = dx === 0 ? 0.5 : 0.25;
+            const i = cx + dx;
+            if (i >= 0 && i < w) this.addSource(i, j, sign * wx * wy * src.amplitude * wave);
+          }
+        }
       }
     }
   }

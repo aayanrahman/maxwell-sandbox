@@ -206,13 +206,18 @@ fn update_e(@builtin(global_invocation_id) gid: vec3u) {
         let iy = i32(y);
         for (var s = 0u; s < params.n_sources; s = s + 1u) {
           let src = sources[s];
-          let hit = select(
-            ix == nearest_cell(src.x) && iy == nearest_cell(src.y),
-            dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT},
-            src.kind == 2u,
-          );
-          if (hit) {
-            value = value + src.amp * waveform(src, params.time);
+          if (src.kind == 2u) {
+            if (dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT}) {
+              value = value + src.amp * waveform(src, params.time);
+            }
+          } else {
+            let dx = abs(ix - nearest_cell(src.x));
+            let dy = abs(iy - nearest_cell(src.y));
+            if (dx <= 1 && dy <= 1) {
+              let wx = select(0.25, 0.5, dx == 0);
+              let wy = select(0.25, 0.5, dy == 0);
+              value = value + (wx * wy) * src.amp * waveform(src, params.time);
+            }
           }
         }
       }
@@ -265,13 +270,18 @@ fn reverse_e(@builtin(global_invocation_id) gid: vec3u) {
         let iy = i32(y);
         for (var s = 0u; s < params.n_sources; s = s + 1u) {
           let src = sources[s];
-          let hit = select(
-            ix == nearest_cell(src.x) && iy == nearest_cell(src.y),
-            dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT},
-            src.kind == 2u,
-          );
-          if (hit) {
-            current = current - src.amp * waveform(src, params.time);
+          if (src.kind == 2u) {
+            if (dist_to_seg(fx, fy, src.x, src.y, src.x2, src.y2) <= ${LINE_HIT}) {
+              current = current - src.amp * waveform(src, params.time);
+            }
+          } else {
+            let dx = abs(ix - nearest_cell(src.x));
+            let dy = abs(iy - nearest_cell(src.y));
+            if (dx <= 1 && dy <= 1) {
+              let wx = select(0.25, 0.5, dx == 0);
+              let wy = select(0.25, 0.5, dy == 0);
+              current = current - (wx * wy) * src.amp * waveform(src, params.time);
+            }
           }
         }
       }

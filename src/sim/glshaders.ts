@@ -159,12 +159,19 @@ void main() {
         if (s >= uNSources) break;
         vec4 a = texelFetch(uSrc, ivec2(s, 0), 0);
         vec4 b = texelFetch(uSrc, ivec2(s, 1), 0);
-        bool hit = a.r > 1.5
-          ? (distToSeg(cell, b.xy, b.zw) <= ${LINE_HIT})
-          : (x == nearestCell(b.x) && y == nearestCell(b.y));
-        if (hit) {
-          vec4 c = texelFetch(uSrc, ivec2(s, 2), 0);
-          value += a.g * waveform(a.r, a.b, a.a, c.r, c.g);
+        if (a.r > 1.5) {
+          if (distToSeg(cell, b.xy, b.zw) <= ${LINE_HIT}) {
+            vec4 c = texelFetch(uSrc, ivec2(s, 2), 0);
+            value += a.g * waveform(a.r, a.b, a.a, c.r, c.g);
+          }
+        } else {
+          int dx = abs(x - nearestCell(b.x));
+          int dy = abs(y - nearestCell(b.y));
+          if (dx <= 1 && dy <= 1) {
+            float w = (dx == 0 ? 0.5 : 0.25) * (dy == 0 ? 0.5 : 0.25);
+            vec4 c = texelFetch(uSrc, ivec2(s, 2), 0);
+            value += w * a.g * waveform(a.r, a.b, a.a, c.r, c.g);
+          }
         }
       }
     } else if (kind == 1u) {
