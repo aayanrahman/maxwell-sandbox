@@ -112,6 +112,7 @@ export async function startCowApp(root: HTMLElement): Promise<void> {
     <div class="cow-sub-note">Holstein cow: Grab3D (CC0, 86.7k tris, εr=46, σ=0.56 S/m) · Generic 16 m PEC stealth shape (not real F-22 data)</div>
     ${cleanMode ? '' : `
     <div style="margin-top:8px;display:flex;gap:12px;pointer-events:auto">
+      <a class="cow-back" style="margin-top:0" href="?demo=stealth">2D Field View</a>
       <a class="cow-back" style="margin-top:0" href="?mode=grapes">Microwave Grapes</a>
       <a class="cow-back" style="margin-top:0" href="?mode=cow5g">Cow Blocks 5G</a>
       <a class="cow-back" style="margin-top:0" href="./">← 2D Sandbox</a>
