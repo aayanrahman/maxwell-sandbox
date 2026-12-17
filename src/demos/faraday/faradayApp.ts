@@ -35,7 +35,7 @@ export async function mountFaradayDemo(
   let viewMode: 'energy' | 'ez' = q.get('view') === 'ez' ? 'ez' : 'energy';
   let paused = false;
   let disposed = false;
-  let statusSink: ((text: string) => void) | null = null;
+  let chrome: { setStatus: (text: string) => void; syncPaused: (paused: boolean) => void } | null = null;
 
   let backend: MaxwellBackend;
   try {
@@ -414,9 +414,14 @@ export async function mountFaradayDemo(
     document.body.dataset.ready = '1';
     return {
       isPaused: () => paused,
-      togglePause: () => (paused = !paused),
-      setStatusSink: (sink) => {
-        statusSink = sink;
+      togglePause: () => {
+        paused = !paused;
+        chrome?.syncPaused(paused);
+        return paused;
+      },
+      setChrome: (c) => {
+        chrome = c;
+        c.setStatus(gridBadge);
       },
       dispose() {
         disposed = true;
@@ -446,7 +451,7 @@ export async function mountFaradayDemo(
       frames = 0;
       lastT = now;
       document.body.dataset.fps = fps.toFixed(1);
-      statusSink?.(`${fps.toFixed(0)} fps · ${gridBadge}`);
+      chrome?.setStatus(`${fps.toFixed(0)} fps · ${gridBadge}`);
       if (fps < 22 && liveSteps > 2) liveSteps--;
       else if (fps > 52 && liveSteps < stepsPerFrame) liveSteps++;
     }
@@ -465,11 +470,12 @@ export async function mountFaradayDemo(
     isPaused: () => paused,
     togglePause: () => {
       paused = !paused;
+      chrome?.syncPaused(paused);
       return paused;
     },
-    setStatusSink(sink) {
-      statusSink = sink;
-      sink(gridBadge);
+    setChrome(c) {
+      chrome = c;
+      c.setStatus(gridBadge);
     },
     dispose() {
       disposed = true;

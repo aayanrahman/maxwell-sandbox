@@ -98,28 +98,36 @@ const DEFAULT_DEMOS: DemoDefinition[] = [
     title: 'Invisibility Cloak',
     hook: 'Bend light around a hidden object without leaving a shadow.',
     explainer:
-      'A graded-index metamaterial shell guides incoming wavefronts smoothly around a metallic core and rejoins them on the far side, dramatically suppressing both backscatter and shadow.',
-    tag: 'Metamaterial',
+      'Cylindrical transformation-optics Pendry cloak in 2D TMz (μᵣ = (r−R₁)/r, μ_θ = r/(r−R₁), ε_z = (R₂/(R₂−R₁))²(r−R₁)/r) using a causal bilinear-transform Drude dispersion at design frequency f₀. Sub-unity parameters require phase velocity > c, which is why real metamaterial cloaks are narrowband — detune the frequency slider to watch the cloak break.',
+    tag: 'Metamaterial · Live',
     href: '?demo=cloak',
     match: { param: 'demo', value: 'cloak' },
-    status: 'coming-soon',
+    status: 'live',
     preview: 'cloak',
     colormap: 'lab',
     ogImage: 'og/cloak.png',
+    mount: async (root, canvas) => {
+      const { mountCloakDemo } = await import('./cloak/cloakApp');
+      return mountCloakDemo(root, canvas);
+    },
   },
   {
     id: 'faraday',
     title: 'Faraday Cage',
     hook: 'Watch a conductive mesh stop incoming radio waves dead.',
     explainer:
-      'When openings in a conductive cage are much smaller than the wavelength, induced surface currents cancel the external field inside—leaving a quiet electromagnetic sanctuary at the center.',
-    tag: 'Shielding',
+      'Circular PEC wire-mesh cage in 2D TMz polarization. Openings act like waveguides with cutoff around gap ≈ λ/2: wavelengths much larger than the mesh spacing decay evanescently, leaving a quiet sanctuary inside. Drag the probe or source anywhere and compare live dB transmission against exact 2D free-space propagation.',
+    tag: 'Shielding · Live',
     href: '?demo=faraday',
     match: { param: 'demo', value: 'faraday' },
-    status: 'coming-soon',
+    status: 'live',
     preview: 'faraday',
-    colormap: 'plasma',
+    colormap: 'inferno',
     ogImage: 'og/faraday.png',
+    mount: async (root, canvas) => {
+      const { mountFaradayDemo } = await import('./faraday/faradayApp');
+      return mountFaradayDemo(root, canvas);
+    },
   },
   {
     id: 'microwave',
@@ -144,14 +152,18 @@ const DEFAULT_DEMOS: DemoDefinition[] = [
     title: 'Stealth vs. Cow',
     hook: 'Faceted stealth plates deflect radar away; rounded targets light up.',
     explainer:
-      'Flat angled metal facets bounce an incoming radar pulse obliquely away from the receiver, while curved conductive or dielectric shapes scatter energy straight back toward the source.',
-    tag: 'Radar Cross-Section',
+      'Exact 1D+2D Total-Field / Scattered-Field (TF/SF) radar cross-section solver with a 180-angle bistatic probe ring. Swept flat metal facets bounce a nose-on radar pulse sideways so almost nothing returns at 180°, while a rounded hydrated Holstein cow silhouette (εᵣ = 40, σ = 0.45) beams a strong specular echo straight back to the receiver.',
+    tag: 'Radar Cross-Section · Live',
     href: '?demo=stealth',
     match: { param: 'demo', value: 'stealth' },
-    status: 'coming-soon',
+    status: 'live',
     preview: 'stealth',
     colormap: 'lab',
     ogImage: 'og/stealth.png',
+    mount: async (root, canvas) => {
+      const { mountStealthDemo } = await import('./stealth/stealthApp');
+      return mountStealthDemo(root, canvas);
+    },
   },
   {
     id: 'cow',
@@ -287,8 +299,8 @@ const KNOWN_SANDBOX_PRESETS: Record<string, { title: string; explainer: string; 
 export function resolveRoute(search: string, hash = ''): ResolvedRoute {
   const q = new URLSearchParams(search);
 
-  // Legacy scripted demo or capture mode goes straight to the solver.
-  if (q.get('demo') === '1' || q.get('capture') === '1') {
+  // Legacy scripted demo or capture mode goes straight to the solver when no specific demo/mode is requested.
+  if (q.get('demo') === '1' || (q.get('capture') === '1' && !q.has('demo') && !q.has('mode'))) {
     const wifi = findDemoById('wifi')!;
     return { kind: 'demo', demo: wifi, preset: q.get('preset') ?? 'wifi' };
   }

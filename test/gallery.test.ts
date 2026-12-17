@@ -26,9 +26,9 @@ describe('demos registry & routing', () => {
   });
 
   it('resolves unmerged demo deep links to coming-soon and live routes to demo', () => {
-    expect(resolveRoute('?demo=cloak').kind).toBe('coming-soon');
-    expect(resolveRoute('?demo=faraday').kind).toBe('coming-soon');
-    expect(resolveRoute('?demo=stealth').kind).toBe('coming-soon');
+    expect(resolveRoute('?demo=cloak').kind).toBe('demo');
+    expect(resolveRoute('?demo=faraday').kind).toBe('demo');
+    expect(resolveRoute('?demo=stealth').kind).toBe('demo');
     expect(resolveRoute('?demo=microwave').kind).toBe('demo');
     expect(resolveRoute('?mode=studio').kind).toBe('demo');
     expect(resolveRoute('?mode=cow').kind).toBe('demo');
@@ -55,13 +55,13 @@ describe('demos registry & routing', () => {
   });
 
   it('allows other features to register or upgrade demos dynamically', () => {
-    const before = findDemoById('cloak');
+    const before = findDemoById('studio');
     expect(before?.status).toBe('coming-soon');
     registerDemo({ ...before!, status: 'live', preset: 'double-slit' });
-    expect(resolveRoute('?demo=cloak').kind).toBe('demo');
+    expect(resolveRoute('?mode=studio').kind).toBe('demo');
     // Restore default state
     registerDemo(before!);
-    expect(resolveRoute('?demo=cloak').kind).toBe('coming-soon');
+    expect(resolveRoute('?mode=studio').kind).toBe('coming-soon');
   });
 });
 
