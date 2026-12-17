@@ -132,27 +132,28 @@ body[data-tight="1"] .stats { display: none; }
 
 .legend { display: none; }
 
-/* Dark Lab Glass Floating Toolbar Dock */
+/* Dark Lab Glass Pill Floating Toolbar Dock */
 .toolbar {
   position: fixed;
   z-index: var(--z-chrome);
   left: 12px;
   right: 12px;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: max(14px, env(safe-area-inset-bottom));
   margin: 0 auto;
   width: fit-content;
   max-width: calc(100vw - 24px);
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
   align-items: center;
-  padding: 6px 8px;
+  padding: 5px 8px;
   background: var(--glass-bg);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-pill);
   box-shadow: var(--shadow-md), var(--glass-highlight);
+  font-family: var(--font-sans);
   touch-action: manipulation;
   max-height: 40vh;
   overflow: auto;
@@ -163,22 +164,37 @@ body[data-tight="1"] .stats { display: none; }
   flex-wrap: wrap;
   gap: 2px;
   align-items: center;
-  padding: 2px;
-  border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 0 2px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  border: none;
+}
+.group + .group {
+  position: relative;
+  padding-left: 8px;
+}
+.group + .group::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 16px;
+  background: var(--glass-border);
 }
 .apt, .toy { display: contents; }
 .apt[hidden], .toy[hidden] { display: none !important; }
 
 button.tool, .act, select.preset, button.copy, .sheet button {
   height: 28px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-pill);
   border: 1px solid transparent;
-  background: rgba(255, 255, 255, 0.04);
+  background: transparent;
   color: var(--text-secondary);
-  padding: 0 9px;
-  font-size: 12px;
+  padding: 0 10px;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
   letter-spacing: -0.005em;
@@ -189,7 +205,7 @@ button.tool, .act, select.preset, button.copy, .sheet button {
 }
 
 button.tool:hover, .act:hover, select.preset:hover, .sheet button:hover {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
 }
 
@@ -200,12 +216,12 @@ label.plan {
   justify-content: center;
   overflow: hidden;
   height: 28px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-pill);
   border: 1px solid var(--glass-border);
   background: rgba(255, 255, 255, 0.04);
   color: var(--text-secondary);
-  padding: 0 9px;
-  font-size: 12px;
+  padding: 0 10px;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
 }
@@ -396,6 +412,7 @@ body[data-chrome="minimal"] .toolbar button.lecture-toggle {
     bottom: max(8px, env(safe-area-inset-bottom));
     width: auto;
     max-width: none;
+    border-radius: var(--radius-lg);
   }
 }
 
