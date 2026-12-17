@@ -117,7 +117,7 @@ export class WebGL2Backend implements MaxwellBackend {
     ]);
     this.pLoc = uniforms(gl, this.pProg, ['uEz', 'uPersist', 'uKeep']);
     this.dLoc = uniforms(gl, this.dProg, [
-      'uEz', 'uPersist', 'uHx', 'uHy', 'uMat', 'uWidth', 'uHeight', 'uView', 'uShowMat', 'uGain', 'uTime', 'uCmap', 'uLo', 'uHi',
+      'uEz', 'uPersist', 'uHx', 'uHy', 'uMat', 'uWidth', 'uHeight', 'uView', 'uShowMat', 'uGain', 'uTime', 'uCmap', 'uLo', 'uHi', 'uSmoothRadius',
     ]);
     this.bindSamplerUnits();
 
@@ -261,6 +261,7 @@ export class WebGL2Backend implements MaxwellBackend {
     gl.uniform1i(this.dLoc.uCmap, view.cmap ?? (view.mode === 'energy' ? 0 : 2));
     gl.uniform1f(this.dLoc.uLo, view.lo ?? -32);
     gl.uniform1f(this.dLoc.uHi, view.hi ?? (view.mode === 'energy' ? -6 : 0.25));
+    gl.uniform1f(this.dLoc.uSmoothRadius, view.smoothRadius ?? 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

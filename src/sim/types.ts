@@ -29,6 +29,11 @@ export interface RenderView {
   lo?: number;
   /** High end. dB for energy, |Ez| saturation for the diverging map. */
   hi?: number;
+  /**
+   * Radius (in cells) for wall-aware linear |E|² spatial averaging in energy view.
+   * 0 disables spatial averaging.
+   */
+  smoothRadius?: number;
 }
 
 export interface CellSample {
