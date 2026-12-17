@@ -148,16 +148,20 @@ const DEFAULT_DEMOS: DemoDefinition[] = [
   {
     id: 'cow',
     title: 'Microwave a Cow',
-    hook: 'Heat a dielectric spherical cow inside a 2.45 GHz cavity.',
+    hook: '3D FDTD EM wind tunnel, microwave grapes plasma, and 3.5 GHz 5G shadow.',
     explainer:
       'A high-permittivity lossy dielectric target slows the wavelength inside itself, focusing internal resonant hotspots where energy deposits fastest.',
-    tag: 'Dielectric Heating',
+    tag: '3D FDTD · Live',
     href: '?mode=cow',
     match: { param: 'mode', value: 'cow' },
-    status: 'coming-soon',
+    status: 'live',
     preview: 'cow',
     colormap: 'inferno',
     ogImage: 'og/cow.png',
+    mount: async (root) => {
+      const { startCowApp } = await import('../cow3d/app');
+      await startCowApp(root);
+    },
   },
   {
     id: 'studio',
@@ -306,6 +310,40 @@ export function resolveRoute(search: string, hash = ''): ResolvedRoute {
     if (modeParam === 'apartment' || modeParam === 'wifi') {
       const wifi = findDemoById('wifi')!;
       return { kind: 'demo', demo: wifi, preset: 'wifi' };
+    }
+    if (modeParam === 'grapes') {
+      const cow = findDemoById('cow')!;
+      return {
+        kind: 'demo',
+        demo: {
+          ...cow,
+          id: 'grapes',
+          title: 'Microwave Grapes Plasma',
+          href: '?mode=grapes',
+          match: { param: 'mode', value: 'grapes' },
+          mount: async (root) => {
+            const { startGrapesApp } = await import('../cow3d/grapesApp');
+            await startGrapesApp(root);
+          },
+        },
+      };
+    }
+    if (modeParam === 'cow5g') {
+      const cow = findDemoById('cow')!;
+      return {
+        kind: 'demo',
+        demo: {
+          ...cow,
+          id: 'cow5g',
+          title: 'Cow Blocks 5G',
+          href: '?mode=cow5g',
+          match: { param: 'mode', value: 'cow5g' },
+          mount: async (root) => {
+            const { startCow5gApp } = await import('../cow3d/cow5gApp');
+            await startCow5gApp(root);
+          },
+        },
+      };
     }
     const found = registry.find((d) => d.match.param === 'mode' && d.match.value === modeParam);
     if (found) {

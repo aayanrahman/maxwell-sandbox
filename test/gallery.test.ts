@@ -31,7 +31,9 @@ describe('demos registry & routing', () => {
     expect(resolveRoute('?demo=stealth').kind).toBe('coming-soon');
     expect(resolveRoute('?demo=microwave').kind).toBe('demo');
     expect(resolveRoute('?mode=studio').kind).toBe('coming-soon');
-    expect(resolveRoute('?mode=cow').kind).toBe('coming-soon');
+    expect(resolveRoute('?mode=cow').kind).toBe('demo');
+    expect(resolveRoute('?mode=grapes').kind).toBe('demo');
+    expect(resolveRoute('?mode=cow5g').kind).toBe('demo');
     expect(resolveRoute('?demo=unknown-future').kind).toBe('coming-soon');
 
     const beam = resolveRoute('?demo=beam');

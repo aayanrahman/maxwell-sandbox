@@ -1,0 +1,16 @@
+Model: Holstein Cow (High Detail, CC0)
+Source: https://grab3d.com/models/animals/cow/
+Direct GLB: https://grab3d.com/dl/cow/cow-light.glb (192,724 triangles, 1K PBR textures)
+
+Derived browser-optimized assets in this repository:
+- public/models/holstein-cow-pbr.glb
+    86,725 triangles, 57,099 vertices, meshopt + KHR_mesh_quantization + WebP PBR textures (976 KB)
+- src/cow3d/assets/holstein-cow.obj
+    9,415 triangles, 9,937 vertices (geometry-only proxy for fast 3D FDTD voxelization)
+
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Verified on https://grab3d.com/models/animals/cow/:
+"Free under CC0 for personal and commercial use, no attribution.
+CC0 1.0 · public domain. No non-commercial or no-AI restrictions."
