@@ -230,7 +230,7 @@ async function main() {
 
     // Demo 2: Faraday Cage (Shielded 0.16 λ + Leaking 0.95 λ)
     await gotoAndWaitReady(cdp, `${BASE}/?demo=faraday&backend=webgl2&grid=288&gap=0.16`);
-    await delay(2800);
+    await delay(5000);
     await cdp.eval(`window.dispatchEvent(new PointerEvent('pointermove', { clientX: 640, clientY: 400 }))`);
     await delay(200);
     await cdp.screenshot('docs/screenshots/faraday/shielded.png');
@@ -242,7 +242,12 @@ async function main() {
     });
 
     await gotoAndWaitReady(cdp, `${BASE}/?demo=faraday&backend=webgl2&grid=288&gap=0.95`);
-    await delay(2800);
+    for (let i = 0; i < 50; i++) {
+      const db = await cdp.eval(`parseFloat(document.querySelector('.hd-faraday-db')?.textContent || '-60')`);
+      if (Number.isFinite(db) && db > -6) break;
+      await delay(200);
+    }
+    await delay(1000);
     await cdp.eval(`window.dispatchEvent(new PointerEvent('pointermove', { clientX: 640, clientY: 400 }))`);
     await delay(200);
     await cdp.screenshot('docs/screenshots/faraday/leaking.png');
