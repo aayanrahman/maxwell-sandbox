@@ -55,13 +55,14 @@ describe('demos registry & routing', () => {
   });
 
   it('allows other features to register or upgrade demos dynamically', () => {
-    const before = findDemoById('studio');
-    expect(before?.status).toBe('coming-soon');
-    registerDemo({ ...before!, status: 'live', preset: 'double-slit' });
-    expect(resolveRoute('?mode=studio').kind).toBe('demo');
+    const before = findDemoById('cloak')!;
+    registerDemo({ ...before, status: 'coming-soon' });
+    expect(resolveRoute('?demo=cloak').kind).toBe('coming-soon');
+    registerDemo({ ...before, status: 'live', preset: 'double-slit' });
+    expect(resolveRoute('?demo=cloak').kind).toBe('demo');
     // Restore default state
-    registerDemo(before!);
-    expect(resolveRoute('?mode=studio').kind).toBe('coming-soon');
+    registerDemo(before);
+    expect(resolveRoute('?demo=cloak').kind).toBe('demo');
   });
 });
 
