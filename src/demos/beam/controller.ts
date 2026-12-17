@@ -164,8 +164,9 @@ export class BeamDemoController {
     this.lastTickMs = nowMs;
 
     if (this.config.autoSweep && !paused) {
-      // Smoothly sweep ±44° so the beam swings vividly across the field within 2 seconds.
-      this.sweepPhase += dtSec * 1.15;
+      // Cap per-frame sweep step so low-FPS backends never jump large phase steps in 4 FDTD steps.
+      const sweepDt = Math.min(0.02, dtSec);
+      this.sweepPhase += sweepDt * 0.9;
       const deg = Math.sin(this.sweepPhase) * 44;
       this.applySteerAngle(deg, false);
     }

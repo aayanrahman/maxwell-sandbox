@@ -97,4 +97,34 @@ describe('beam steering array factor', () => {
     expect(down.lower).toBeGreaterThan(down.upper * 2.5);
     expect(up.upper).toBeGreaterThan(up.lower * 2.5);
   });
+
+  it('suppresses near-source Nyquist checkerboard modes to the analytic wave floor', () => {
+    const w = 256;
+    const h = 256;
+    const scene = buildBeamScene(w, h, { elements: 12, spacingLambda: 0.5, steerDeg: 22 });
+    const sim = new CpuSim(w, h, { pml: pmlFor(w) });
+    sim.material.set(rasterize(scene));
+    sim.sources = sourcesFromScene(scene);
+    sim.step(200);
+
+    const center = beamArrayCenter(w, h);
+    let checkerSq = 0;
+    let fieldSq = 0;
+    for (let y = 70; y <= 186; y++) {
+      for (let x = center.x - 3; x <= center.x + 40; x++) {
+        const c = sim.ez[y * w + x];
+        const avg4 = 0.25 * (
+          sim.ez[y * w + x - 1] +
+          sim.ez[y * w + x + 1] +
+          sim.ez[(y - 1) * w + x] +
+          sim.ez[(y + 1) * w + x]
+        );
+        checkerSq += (c - avg4) ** 2;
+        fieldSq += c * c;
+      }
+    }
+    const ratio = Math.sqrt(checkerSq / Math.max(fieldSq, 1e-12));
+    // Smooth λ=14 wave floor is 0.5*(1 - cos(2π/14)) ≈ 0.0495; 1-cell delta sources exceed 0.13.
+    expect(ratio).toBeLessThan(0.085);
+  });
 });
