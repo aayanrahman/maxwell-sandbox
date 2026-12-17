@@ -15,7 +15,8 @@ import { examplePlan } from './examplePlan';
 import { layoutText, TEXT_LAMBDA } from './glyph';
 import { sceneFromApartment, type ApartmentDoc, type PlanFit } from './plan';
 import { paintDisk, paintPolyline, paintRect } from './sim/paint';
-import type { SourceSpec } from './sim/types';
+import type { SourceSpec, ViewMode } from './sim/types';
+import { buildBeamScene } from './demos/beam/math';
 
 export type MaterialName = 'air' | 'pec' | 'dielectric';
 
@@ -61,7 +62,7 @@ export interface SceneParams {
   cellsPerLambda: number;
   epsR: number;
   stepsPerFrame: number;
-  view: 'ez' | 'energy';
+  view: ViewMode;
   steerDeg: number;
   preset: string;
   simTime?: number;
@@ -71,6 +72,18 @@ export interface SceneParams {
    * Copy link stores this in the hash; `?preset=text&t=` is the same string.
    */
   text?: string;
+  /** Cursor-tracked phased array configuration (`?demo=beam`). */
+  beam?: {
+    elements: number;
+    spacingLambda: number;
+    autoSweep?: boolean;
+    reflector?: boolean;
+  };
+  /** Lecture mode state (slow-motion speed and placed field probes). */
+  lecture?: {
+    speed?: number;
+    probes?: Array<{ x: number; y: number }>;
+  };
 }
 
 export interface Scene {
@@ -465,6 +478,12 @@ export const PRESETS: { id: string; label: string; blurb: string; build: (w: num
     build: presetDoubleSlit,
   },
   {
+    id: 'beam',
+    label: 'beam steer',
+    blurb: 'phased array that follows your cursor.',
+    build: buildBeamScene,
+  },
+  {
     id: 'phased-array',
     label: 'phased array',
     blurb: 'nine elements. steer with the slider.',
@@ -495,6 +514,7 @@ const PRESET_ALIASES: Record<string, string> = {
   pcb: 'microstrip',
   floorplan: 'wifi',
   'wi-fi': 'wifi',
+  'beam-steer': 'beam',
 };
 
 export function presetById(id: string, w: number, h: number): Scene {

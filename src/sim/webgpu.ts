@@ -2,7 +2,7 @@ import { COURANT, DT, DX, MAX_SOURCES, MU } from './constants';
 import { paintDisk, paintRect } from './paint';
 import { buildPmlTables } from './pml';
 import { persistShader, renderShader, shaderSource } from './shaders';
-import { WebGPUUnavailableError, type GridConfig, type MaxwellBackend, type RenderView, type SourceSpec } from './types';
+import { WebGPUUnavailableError, type CellSample, type GridConfig, type MaxwellBackend, type RenderView, type SourceSpec } from './types';
 
 const PARAM_BYTES = 64;
 const SOURCE_STRIDE = 48;
@@ -215,6 +215,8 @@ export class WebGPUBackend implements MaxwellBackend {
         ro(1, GPUShaderStage.FRAGMENT),
         ro(2, GPUShaderStage.FRAGMENT),
         ro(3, GPUShaderStage.FRAGMENT),
+        ro(4, GPUShaderStage.FRAGMENT),
+        ro(5, GPUShaderStage.FRAGMENT),
       ],
     });
     const groupP = device.createBindGroupLayout({
@@ -257,6 +259,8 @@ export class WebGPUBackend implements MaxwellBackend {
         { binding: 1, resource: { buffer: ezBuf } },
         { binding: 2, resource: { buffer: matBuf } },
         { binding: 3, resource: { buffer: persistBuf } },
+        { binding: 4, resource: { buffer: hxBuf } },
+        { binding: 5, resource: { buffer: hyBuf } },
       ],
     });
     const bgP = device.createBindGroup({
@@ -571,6 +575,52 @@ export class WebGPUBackend implements MaxwellBackend {
     return out;
   }
 
+  async sampleCells(coords: ReadonlyArray<{ x: number; y: number }>): Promise<CellSample[]> {
+    if (this.disposed || coords.length === 0) return [];
+    const floatsPerCell = 5;
+    const byteSize = coords.length * floatsPerCell * 4;
+    const staging = this.device.createBuffer({
+      size: byteSize,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const enc = this.device.createCommandEncoder();
+    const clamped = coords.map(({ x, y }) => ({
+      x: Math.max(0, Math.min(this.width - 1, Math.round(x))),
+      y: Math.max(0, Math.min(this.height - 1, Math.round(y))),
+    }));
+    for (let i = 0; i < clamped.length; i++) {
+      const { x, y } = clamped[i];
+      const id = y * this.width + x;
+      const idUp = Math.max(0, y - 1) * this.width + x;
+      const idLeft = y * this.width + Math.max(0, x - 1);
+      const dstBase = i * floatsPerCell * 4;
+      enc.copyBufferToBuffer(this.ezBuf, id * 4, staging, dstBase, 4);
+      enc.copyBufferToBuffer(this.hxBuf, id * 4, staging, dstBase + 4, 4);
+      enc.copyBufferToBuffer(this.hyBuf, id * 4, staging, dstBase + 8, 4);
+      enc.copyBufferToBuffer(this.hxBuf, idUp * 4, staging, dstBase + 12, 4);
+      enc.copyBufferToBuffer(this.hyBuf, idLeft * 4, staging, dstBase + 16, 4);
+    }
+    this.device.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(staging.getMappedRange());
+    const out: CellSample[] = [];
+    for (let i = 0; i < clamped.length; i++) {
+      const { x, y } = clamped[i];
+      const o = i * floatsPerCell;
+      out.push({
+        ez: data[o],
+        hx: data[o + 1],
+        hy: data[o + 2],
+        hxPrev: data[o + 3],
+        hyPrev: data[o + 4],
+        material: this.material[y * this.width + x],
+      });
+    }
+    staging.unmap();
+    staging.destroy();
+    return out;
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
@@ -612,7 +662,8 @@ export class WebGPUBackend implements MaxwellBackend {
     this.paramF[5] = this.dt / MU;
     this.paramF[6] = this.time;
     this.paramF[7] = this.view.gain;
-    this.paramU[8] = this.view.mode === 'energy' ? 1 : 0;
+    this.paramU[8] =
+      this.view.mode === 'energy' ? 1 : this.view.mode === 'h' ? 2 : this.view.mode === 'poynting' ? 3 : 0;
     this.paramU[9] = this.view.showMaterials ? 1 : 0;
     // Heatmap keeps a long average. The trace view decays faster so the wave leaves a short trail.
     this.paramF[10] = this.view.mode === 'energy' ? 0.992 : 0.95;

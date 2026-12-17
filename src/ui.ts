@@ -1,6 +1,10 @@
 import type { CmapName } from './colormap';
-import { decodeScene, encodeScene, normalizeTiming } from './codec';
+import { decodeScene, normalizeTiming } from './codec';
+import { BeamDemoController } from './demos/beam/controller';
+import { buildBeamScene } from './demos/beam/math';
 import { DEMO_GAIN, applyDemoTime, startDemo, type DemoHost } from './demo';
+import { LectureController } from './lecture/controller';
+import { encodeShareUrl } from './lecture/urlState';
 import { examplePlan } from './examplePlan';
 import {
   cellToMetre,
@@ -39,7 +43,7 @@ import { CONCRETE, DRYWALL, DEFAULT_GAIN } from './sim/constants';
 import { distToSeg } from './sim/cpu';
 import { createMaxwellBackend } from './sim/create';
 import { WebGPUUnavailableError } from './sim/types';
-import type { MaxwellBackend } from './sim/types';
+import type { MaxwellBackend, ViewMode } from './sim/types';
 
 type Tool = 'air' | 'pec' | 'dielectric' | 'drywall' | 'concrete' | 'sine' | 'gaussian' | 'line';
 
@@ -86,11 +90,15 @@ export interface StartAppOptions {
   onStatus?: (status: string) => void;
   /** Called whenever paused state changes (e.g. via Space or toolbar). */
   onPauseChange?: (paused: boolean) => void;
+  /** Called whenever Lecture Mode toggles (e.g. via L or lecture bar). */
+  onLectureChange?: (active: boolean) => void;
 }
 
 export interface StartAppHandle {
   togglePause: () => boolean;
   isPaused: () => boolean;
+  toggleLectureMode: () => boolean;
+  isLectureMode: () => boolean;
   copyShareLink: () => Promise<boolean>;
   dispose: () => void;
 }
@@ -104,9 +112,10 @@ export async function startApp(
   const budget = Number(canvas.dataset.grid) || 512;
   let scene = await initialScene(budget, options.presetOverride);
   normalizeTiming(scene);
-  if (q.get('view') === 'energy') scene.params.view = 'energy';
+  const viewQ = q.get('view');
+  if (viewQ === 'energy' || viewQ === 'h' || viewQ === 'poynting' || viewQ === 'ez') scene.params.view = viewQ;
   const steerQ = Number(q.get('steer'));
-  if (Number.isFinite(steerQ)) scene.params.steerDeg = Math.max(-60, Math.min(60, steerQ));
+  if (Number.isFinite(steerQ)) scene.params.steerDeg = Math.max(-75, Math.min(75, steerQ));
   const stepsQ = Number(q.get('steps'));
   if (Number.isFinite(stepsQ) && stepsQ >= 1) scene.params.stepsPerFrame = Math.min(16, Math.round(stepsQ));
 
@@ -205,10 +214,10 @@ export async function startApp(
       backend.stampRect(x, y0, ww, hh, materialWord('pec'));
       this.setPen((x + ww * 0.5) / w, (y0 + hh) / h, clamped > 0.02 && clamped < 0.992);
     },
-    setView(mode: 'ez' | 'energy') {
+    setView(mode: ViewMode) {
       scene.params.view = mode;
-      ui.view.textContent = mode === 'energy' ? 'heat' : 'trace';
-      ui.view.setAttribute('aria-pressed', mode === 'energy' ? 'true' : 'false');
+      ui.view.textContent = mode === 'energy' ? 'heat' : mode === 'h' ? '|H|' : mode === 'poynting' ? 'S' : 'trace';
+      ui.view.setAttribute('aria-pressed', mode !== 'ez' ? 'true' : 'false');
     },
     setSteer(deg: number) {
       scene.params.steerDeg = Math.max(-60, Math.min(60, deg));
@@ -229,10 +238,22 @@ export async function startApp(
     ui.epsLabel.textContent = scene.params.epsR.toFixed(1);
     ui.steer.value = String(Math.round(scene.params.steerDeg));
     ui.steerLabel.textContent = `${Math.round(scene.params.steerDeg)}°`;
-    ui.view.textContent = scene.params.view === 'energy' ? 'heat' : 'trace';
-    ui.view.setAttribute('aria-pressed', scene.params.view === 'energy' ? 'true' : 'false');
+    ui.view.textContent =
+      scene.params.view === 'energy'
+        ? 'heat'
+        : scene.params.view === 'h'
+          ? '|H|'
+          : scene.params.view === 'poynting'
+            ? 'S'
+            : 'trace';
+    ui.view.setAttribute('aria-pressed', scene.params.view !== 'ez' ? 'true' : 'false');
     ui.blurb.textContent = presetBlurb(scene.params.preset);
-    ui.sub.textContent = scene.params.preset === 'text' ? 'type a name. copy the link.' : 'sim against the phone';
+    ui.sub.textContent =
+      scene.params.preset === 'text'
+        ? 'type a name. copy the link.'
+        : scene.params.preset === 'beam'
+          ? 'phased array · move cursor to steer'
+          : 'sim against the phone';
     ui.legend.textContent = scene.params.preset === 'text' ? 'the shadow is the name' : scene.params.view === 'energy' ? 'yellow is strong' : 'blue −  red +';
     ui.steerWrap.hidden = scene.params.preset !== 'phased-array';
     const apt = Boolean(scene.apartment);
@@ -242,6 +263,8 @@ export async function startApp(
     markAptControls();
     ui.nameWrap.hidden = scene.params.preset !== 'text';
     if (document.activeElement !== ui.name) ui.name.value = scene.params.text ?? '';
+    beamCtrl.syncWithScene(scene);
+    lectureCtrl.syncWithScene(scene);
     scheduleHash();
   };
 
@@ -249,18 +272,10 @@ export async function startApp(
     window.clearTimeout(hashTimer);
     hashTimer = window.setTimeout(() => {
       scene.params.simTime = backend.time;
-      encodeScene(scene)
-        .then((payload) => {
-          const url = new URL(shareHref(payload));
-          if (scene.params.preset === 'text') {
-            url.searchParams.set('preset', 'text');
-            url.searchParams.set('t', scene.params.text ?? '');
-          } else {
-            url.searchParams.delete('t');
-            if (url.searchParams.get('preset') === 'text') url.searchParams.delete('preset');
-          }
+      encodeShareUrl(location.href, scene, { lecture: lectureCtrl.isActive() })
+        .then(({ href, payload }) => {
           if (payload.length > MAX_HASH) return;
-          history.replaceState(null, '', url.href);
+          history.replaceState(null, '', href);
         })
         .catch(() => {});
     }, 280);
@@ -339,6 +354,7 @@ export async function startApp(
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     demoCancelled = true;
+    if (beamCtrl.isActive()) return;
     if (scene.apartment) {
       onAptDown(e);
       return;
@@ -670,15 +686,14 @@ export async function startApp(
   }
   const copyShareLink = () => {
     scene.params.simTime = backend.time;
-    const pending = encodeScene(scene).then((payload) => {
+    const pending = encodeShareUrl(location.href, scene, { lecture: lectureCtrl.isActive() }).then(({ href, payload }) => {
       if (payload.length > MAX_HASH) {
         if (scene.apartment) downloadText('apartment.json', serializeApartment(scene.apartment), 'application/json');
         toast(ui, 'too big for a link. json downloaded.');
         return location.href;
       }
-      const url = shareHref(payload);
-      history.replaceState(null, '', url);
-      return url;
+      history.replaceState(null, '', href);
+      return href;
     });
     // ClipboardItem takes the promise so iOS still counts this click as the
     // user gesture after deflate finishes. execCommand covers older WebViews.
@@ -689,6 +704,7 @@ export async function startApp(
       toast(ui, ok ? 'Link copied' : 'Link is in the address bar');
     });
   });
+  ui.lecture.addEventListener('click', () => lectureCtrl.toggle());
 
   const onWindowKeyDown = (e: KeyboardEvent) => {
     if (e.code === 'Space' && e.target === document.body) {
@@ -698,7 +714,7 @@ export async function startApp(
   };
   window.addEventListener('keydown', onWindowKeyDown);
   const layoutCanvas = () => {
-    const bar = ui.toolbar.getBoundingClientRect().height || 0;
+    const bar = lectureCtrl.isActive() ? 0 : ui.toolbar.getBoundingClientRect().height || 0;
     const availW = window.innerWidth;
     const availH = Math.max(80, window.innerHeight - bar);
     const aspect = grid.width / grid.height;
@@ -896,6 +912,8 @@ export async function startApp(
       cmap: scene.params.view === 'energy' ? (cmapName === 'turbo' ? 'turbo' : 'inferno') : 'coolwarm',
       cross,
     });
+    beamCtrl.drawOverlay(ctx, w, h);
+    lectureCtrl.drawOverlay(ctx, w, h);
   };
 
   const askNumber = (label: string, initial: string) =>
@@ -1076,7 +1094,7 @@ export async function startApp(
           }
         }
       }
-      if (scene.params.view === 'ez') {
+      if (scene.params.view !== 'energy') {
         const ez = await backend.readEz();
         exposure.ez = ezExposure(ez, backend.width, backend.height, grid.pml);
       }
@@ -1136,17 +1154,77 @@ export async function startApp(
     a.click();
   };
 
+  const beamCtrl = new BeamDemoController(root, {
+    getScene: () => scene,
+    getBackend: () => backend,
+    getCanvas: () => canvas,
+    replaceScene: (next, resetFields) => {
+      scene = next;
+      applyScene(resetFields);
+    },
+    updateSourcesOnly: () => {
+      drawOverlay();
+    },
+    scheduleHash,
+    isPointerBlocked: () => lectureCtrl.isProbeToolActive(),
+  });
+
+  const lectureCtrl = new LectureController(root, {
+    getScene: () => scene,
+    getBackend: () => backend,
+    getCanvas: () => canvas,
+    isPaused: () => paused,
+    setPaused: (next) => {
+      setPausedState(next);
+    },
+    stepOnce: () => {
+      backend.step(1);
+      paint();
+    },
+    getView: () => scene.params.view,
+    setView: (mode) => {
+      host.setView(mode);
+      scheduleHash();
+      paint();
+    },
+    selectPreset: (id) => {
+      ui.preset.value = id;
+      ui.preset.dispatchEvent(new Event('change'));
+    },
+    copyShareLink,
+    scheduleHash,
+    requestOverlayRedraw: drawOverlay,
+    onLectureChange: (active) => {
+      ui.lecture.setAttribute('aria-pressed', active ? 'true' : 'false');
+      options.onLectureChange?.(active);
+      layoutCanvas();
+      scheduleHash();
+    },
+  });
+  if (q.get('lecture') === '1') lectureCtrl.setActive(true);
+
   applyScene(true);
   ui.gridLabel.textContent = gridLabel();
 
   const paint = () => {
     if (swapping) return;
-    const energy = scene.params.view === 'energy';
+    const mode = scene.params.view;
+    const energy = mode === 'energy';
+    const cmap =
+      mode === 'ez'
+        ? 2
+        : mode === 'h'
+          ? 1
+          : mode === 'poynting'
+            ? 0
+            : cmapName === 'turbo'
+              ? 1
+              : 0;
     backend.render({
-      mode: scene.params.view,
+      mode,
       gain: scene.params.gain ?? DEFAULT_GAIN,
       showMaterials: true,
-      cmap: energy ? (cmapName === 'turbo' ? 1 : 0) : 2,
+      cmap,
       lo: exposure.lo,
       hi: energy ? exposure.hi : exposure.ez,
     });
@@ -1156,7 +1234,7 @@ export async function startApp(
   backendReadout(backend);
 
   if (q.get('capture') === '1') {
-    await installCapture(q, backend, host, () => scene);
+    await installCapture(q, backend, host, () => scene, { beamCtrl, lectureCtrl, paint });
     return;
   }
 
@@ -1182,21 +1260,25 @@ export async function startApp(
       rafId = requestAnimationFrame(loop);
       return;
     }
+    beamCtrl.tick(now, paused);
     if (!paused) {
-      const n = scene.params.stepsPerFrame;
-      if (reverse && backend.stepBackward) {
-        const before = backend.time;
-        backend.stepBackward(n);
-        if (before > 0 && backend.time === 0) {
-          reverse = false;
-          ui.rewind.textContent = 'rewind';
-          ui.rewind.setAttribute('aria-pressed', 'false');
-          toast(ui, 'back at the start');
-        }
-      } else backend.step(n);
+      const n = lectureCtrl.stepsThisFrame(scene.params.stepsPerFrame);
+      if (n > 0) {
+        if (reverse && backend.stepBackward) {
+          const before = backend.time;
+          backend.stepBackward(n);
+          if (before > 0 && backend.time === 0) {
+            reverse = false;
+            ui.rewind.textContent = 'rewind';
+            ui.rewind.setAttribute('aria-pressed', 'false');
+            toast(ui, 'back at the start');
+          }
+        } else backend.step(n);
+      }
     }
     frameN++;
     if (frameN % 24 === 0) void sampleExposure();
+    lectureCtrl.onFrame(paused);
     paint();
     if (!document.body.dataset.ready) document.body.dataset.ready = '1';
     rafId = requestAnimationFrame(loop);
@@ -1210,6 +1292,11 @@ export async function startApp(
       return paused;
     },
     isPaused: () => paused,
+    toggleLectureMode() {
+      lectureCtrl.toggle();
+      return lectureCtrl.isActive();
+    },
+    isLectureMode: () => lectureCtrl.isActive(),
     copyShareLink,
     dispose() {
       disposed = true;
@@ -1218,6 +1305,8 @@ export async function startApp(
       window.clearTimeout(textTimer);
       window.removeEventListener('resize', layoutCanvas);
       window.removeEventListener('keydown', onWindowKeyDown);
+      beamCtrl.dispose();
+      lectureCtrl.dispose();
       backend.dispose();
     },
   };
@@ -1225,7 +1314,8 @@ export async function startApp(
 
 async function initialScene(budget: number, presetOverride?: string): Promise<Scene> {
   const search = new URLSearchParams(location.search);
-  if (search.get('demo') === '1') {
+  const demo = search.get('demo');
+  if (demo === '1') {
     const scene = presetWifi(budget, budget);
     scene.params.view = 'ez';
     scene.params.stepsPerFrame = 1;
@@ -1235,7 +1325,7 @@ async function initialScene(budget: number, presetOverride?: string): Promise<Sc
     return scene;
   }
   const hash = location.hash.startsWith('#s=') ? location.hash.slice(3) : '';
-  if (hash && !search.has('demo')) {
+  if (hash && demo !== '1') {
     try {
       const scene = await decodeScene(hash);
       if (scene.apartment) {
@@ -1249,6 +1339,7 @@ async function initialScene(budget: number, presetOverride?: string): Promise<Sc
       /* fall through to a preset */
     }
   }
+  if (demo === 'beam') return buildBeamScene(budget, budget);
   const preset = presetOverride ?? search.get('preset') ?? 'wifi';
   if (preset === 'text') return presetText(budget, budget, search.get('t'));
   if (preset === 'wifi' || preset === 'floorplan' || preset === 'wi-fi') return presetWifi(budget, budget);
@@ -1360,6 +1451,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
       </label>
       </div>
       <button class="act view" type="button" aria-pressed="true">heat</button>
+      <button class="act lecture-toggle" type="button" aria-pressed="false">lecture</button>
       <button class="act pause" type="button" aria-pressed="false">pause</button>
       <button class="act rewind" type="button" aria-pressed="false">rewind</button>
       <button class="act clear" type="button">clear</button>
@@ -1408,6 +1500,7 @@ function buildChrome(root: HTMLElement, scene: Scene) {
     steerLabel: root.querySelector<HTMLElement>('.steer-label')!,
     steerWrap: root.querySelector<HTMLElement>('.steer-wrap')!,
     view: root.querySelector<HTMLButtonElement>('.view')!,
+    lecture: root.querySelector<HTMLButtonElement>('.lecture-toggle')!,
     pause: root.querySelector<HTMLButtonElement>('.pause')!,
     clear: root.querySelector<HTMLButtonElement>('.clear')!,
     copy: root.querySelector<HTMLButtonElement>('.copy')!,
@@ -1428,17 +1521,6 @@ function buildChrome(root: HTMLElement, scene: Scene) {
   };
 }
 
-/** Full URL of this scene on whatever host and base the page was actually opened at. */
-function shareHref(payload: string): string {
-  const url = new URL(location.href);
-  // The hash is the scene. Drop one-shot recorder flags so the link replays it.
-  url.searchParams.delete('demo');
-  url.searchParams.delete('capture');
-  url.searchParams.delete('selftest');
-  url.hash = `s=${payload}`;
-  return url.href;
-}
-
 const SIM_FRAME = 1 / 60;
 
 /**
@@ -1451,6 +1533,7 @@ async function installCapture(
   backend: MaxwellBackend,
   host: DemoHost,
   current: () => Scene,
+  extras?: { beamCtrl?: BeamDemoController; lectureCtrl?: LectureController; paint?: () => void },
 ) {
   document.body.dataset.capture = '1';
   let demoT = 0;
@@ -1503,11 +1586,21 @@ async function installCapture(
     pixels() {
       return lastFrame;
     },
-    setView(mode: 'ez' | 'energy') {
-      host.setView(mode);
+    setView(mode: ViewMode) {
+      host.setView(mode as 'ez' | 'energy');
+      extras?.paint?.();
     },
     setSteer(deg: number) {
-      host.setSteer(deg);
+      if (extras?.beamCtrl?.isActive()) extras.beamCtrl.setSteerDeg(deg, true);
+      else host.setSteer(deg);
+    },
+    setBeam(opts: { elements?: number; spacingLambda?: number; steerDeg?: number }) {
+      if (opts.elements !== undefined) extras?.beamCtrl?.setElements(opts.elements);
+      if (opts.spacingLambda !== undefined) extras?.beamCtrl?.setSpacing(opts.spacingLambda);
+      if (opts.steerDeg !== undefined) extras?.beamCtrl?.setSteerDeg(opts.steerDeg, true);
+    },
+    addProbe(x: number, y: number) {
+      extras?.lectureCtrl?.addProbeAt(x, y);
     },
   };
 

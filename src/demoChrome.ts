@@ -14,12 +14,16 @@ export interface DemoChromeHost {
   togglePause: () => boolean;
   isPaused: () => boolean;
   copyShareLink: () => Promise<boolean>;
+  /** Optional Lecture Mode toggle integrated into the top-right action bar. */
+  isLectureMode?: () => boolean;
+  toggleLectureMode?: () => boolean;
   /** Optional FPS & backend readout element to mirror inside the floating pill. */
   getStatusText?: () => string;
 }
 
 export interface DemoChromeHandle {
   syncPaused: (paused: boolean) => void;
+  syncLectureMode: (active: boolean) => void;
   setStatus: (text: string) => void;
   dispose: () => void;
 }
@@ -76,6 +80,22 @@ export function mountDemoChrome(root: HTMLElement, host: DemoChromeHost): DemoCh
       syncPaused(nextPaused);
     },
   });
+
+  const lectureBtn = host.toggleLectureMode
+    ? createButton({
+        icon: 'wave',
+        label: 'Lecture',
+        ariaLabel: 'Toggle Lecture Mode (L)',
+        title: 'Lecture Mode (L)',
+        variant: 'ghost',
+        pill: true,
+        pressed: host.isLectureMode?.() ?? false,
+        onClick: () => {
+          const next = host.toggleLectureMode!();
+          syncLectureMode(next);
+        },
+      })
+    : null;
 
   const toast = createToast(root);
 
@@ -150,6 +170,7 @@ export function mountDemoChrome(root: HTMLElement, host: DemoChromeHost): DemoCh
     </div>
     <div class="demo-info-keys">
       <span><kbd>Space</kbd> Play/Pause</span>
+      <span><kbd>L</kbd> Lecture</span>
       <span><kbd>F</kbd> Present</span>
       <span><kbd>Esc</kbd> Gallery</span>
     </div>
@@ -167,13 +188,19 @@ export function mountDemoChrome(root: HTMLElement, host: DemoChromeHost): DemoCh
   });
   infoBtn.setAttribute('aria-expanded', 'false');
 
-  topRight.append(pauseBtn, shareBtn, fsBtn, infoBtn);
+  if (lectureBtn) topRight.append(pauseBtn, lectureBtn, shareBtn, fsBtn, infoBtn);
+  else topRight.append(pauseBtn, shareBtn, fsBtn, infoBtn);
   root.append(topLeft, topRight);
 
   const syncPaused = (paused: boolean) => {
     setButtonContent(pauseBtn, paused ? 'play' : 'pause');
     pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
     pauseBtn.setAttribute('aria-label', paused ? 'Play simulation (Space)' : 'Pause simulation (Space)');
+  };
+
+  const syncLectureMode = (active: boolean) => {
+    if (!lectureBtn) return;
+    lectureBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
   };
 
   // Idle auto-hide for clean screen recording
@@ -187,8 +214,10 @@ export function mountDemoChrome(root: HTMLElement, host: DemoChromeHost): DemoCh
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
       if (topLeft.matches(':hover') || topRight.matches(':hover')) return;
-      const toolbar = root.querySelector('.toolbar');
-      if (toolbar?.matches(':hover')) return;
+      const hoveredPanel = root.querySelector(
+        '.toolbar:hover, .beam-panel:hover, .lecture-bar:hover, .lecture-eq:hover, .lecture-scope:hover',
+      );
+      if (hoveredPanel) return;
       document.body.classList.add('ui-idle');
     }, IDLE_MS);
   };
@@ -225,6 +254,7 @@ export function mountDemoChrome(root: HTMLElement, host: DemoChromeHost): DemoCh
 
   return {
     syncPaused,
+    syncLectureMode,
     setStatus(text: string) {
       statusEl.textContent = text;
     },

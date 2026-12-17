@@ -4,6 +4,7 @@ import { paintDisk, paintRect } from './paint';
 import { buildPmlTables } from './pml';
 import {
   WebGPUUnavailableError,
+  type CellSample,
   type GridConfig,
   type MaxwellBackend,
   type RenderView,
@@ -113,7 +114,7 @@ export class WebGL2Backend implements MaxwellBackend {
     ]);
     this.pLoc = uniforms(gl, this.pProg, ['uEz', 'uPersist', 'uKeep']);
     this.dLoc = uniforms(gl, this.dProg, [
-      'uEz', 'uPersist', 'uMat', 'uWidth', 'uHeight', 'uView', 'uShowMat', 'uGain', 'uTime', 'uCmap', 'uLo', 'uHi',
+      'uEz', 'uPersist', 'uHx', 'uHy', 'uMat', 'uWidth', 'uHeight', 'uView', 'uShowMat', 'uGain', 'uTime', 'uCmap', 'uLo', 'uHi',
     ]);
     this.bindSamplerUnits();
 
@@ -229,6 +230,7 @@ export class WebGL2Backend implements MaxwellBackend {
     this.bindStaticState();
     const ez = this.ePing.pair[this.ePing.read].tex[0];
     const persist = this.pPing.pair[this.pPing.read].tex[0];
+    const h = this.hPing.pair[this.hPing.read];
     gl.useProgram(this.dProg);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -236,10 +238,15 @@ export class WebGL2Backend implements MaxwellBackend {
     gl.clear(gl.COLOR_BUFFER_BIT);
     this.bindTex(0, ez);
     this.bindTex(1, persist);
+    this.bindTex(2, h.tex[0]);
+    this.bindTex(3, h.tex[1]);
     this.bindTex(5, this.matTex);
     gl.uniform1i(this.dLoc.uWidth, this.width);
     gl.uniform1i(this.dLoc.uHeight, this.height);
-    gl.uniform1i(this.dLoc.uView, view.mode === 'energy' ? 1 : 0);
+    gl.uniform1i(
+      this.dLoc.uView,
+      view.mode === 'energy' ? 1 : view.mode === 'h' ? 2 : view.mode === 'poynting' ? 3 : 0,
+    );
     gl.uniform1i(this.dLoc.uShowMat, view.showMaterials ? 1 : 0);
     gl.uniform1f(this.dLoc.uGain, view.gain);
     gl.uniform1f(this.dLoc.uTime, this.time);
@@ -257,6 +264,33 @@ export class WebGL2Backend implements MaxwellBackend {
   async readEnergy(): Promise<Float32Array> {
     const mrt = this.pPing.pair[this.pPing.read];
     return readRed(this.gl, mrt.fbo, this.fmt, this.width, this.height);
+  }
+
+  async sampleCells(coords: ReadonlyArray<{ x: number; y: number }>): Promise<CellSample[]> {
+    if (this.disposed || coords.length === 0) return [];
+    const gl = this.gl;
+    const eMrt = this.ePing.pair[this.ePing.read];
+    const hMrt = this.hPing.pair[this.hPing.read];
+    const out: CellSample[] = [];
+    for (const c of coords) {
+      const x = Math.max(0, Math.min(this.width - 1, Math.round(c.x)));
+      const y = Math.max(0, Math.min(this.height - 1, Math.round(c.y)));
+      const ez = readRedAt(gl, eMrt.fbo, gl.COLOR_ATTACHMENT0, this.fmt, x, y);
+      const hx = readRedAt(gl, hMrt.fbo, gl.COLOR_ATTACHMENT0, this.fmt, x, y);
+      const hxPrev = y > 0 ? readRedAt(gl, hMrt.fbo, gl.COLOR_ATTACHMENT0, this.fmt, x, y - 1) : hx;
+      const hy = readRedAt(gl, hMrt.fbo, gl.COLOR_ATTACHMENT1, this.fmt, x, y);
+      const hyPrev = x > 0 ? readRedAt(gl, hMrt.fbo, gl.COLOR_ATTACHMENT1, this.fmt, x - 1, y) : hy;
+      out.push({
+        ez,
+        hx,
+        hy,
+        hxPrev,
+        hyPrev,
+        material: this.material[y * this.width + x],
+      });
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return out;
   }
 
   /** Canvas RGBA, top row first. Used when a swapchain readback would be black. */
@@ -382,6 +416,8 @@ export class WebGL2Backend implements MaxwellBackend {
     gl.useProgram(this.dProg);
     gl.uniform1i(this.dLoc.uEz, 0);
     gl.uniform1i(this.dLoc.uPersist, 1);
+    gl.uniform1i(this.dLoc.uHx, 2);
+    gl.uniform1i(this.dLoc.uHy, 3);
     gl.uniform1i(this.dLoc.uMat, 5);
   }
 
@@ -683,6 +719,27 @@ function readRed(
   if (err !== gl.NO_ERROR) throw new Error(`readPixels rgba16f failed (${err.toString(16)}).`);
   for (let i = 0; i < n; i++) out[i] = halfToFloat(half[i * 4]);
   return out;
+}
+
+function readRedAt(
+  gl: WebGL2RenderingContext,
+  fbo: WebGLFramebuffer,
+  attachment: number,
+  fmt: FloatFmt,
+  x: number,
+  y: number,
+): number {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.readBuffer(attachment);
+  const f = new Float32Array(4);
+  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.FLOAT, f);
+  if (gl.getError() === gl.NO_ERROR) return f[0];
+  if (fmt.name === 'rgba16f') {
+    const h = new Uint16Array(4);
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.HALF_FLOAT, h);
+    if (gl.getError() === gl.NO_ERROR) return halfToFloat(h[0]);
+  }
+  return 0;
 }
 
 /** IEEE half → float. Zeros in a Uint16Array are already +0. */

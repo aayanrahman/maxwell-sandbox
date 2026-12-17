@@ -10,18 +10,37 @@ export interface GridConfig {
   pml: number;
 }
 
+export type ViewMode = 'ez' | 'energy' | 'h' | 'poynting';
+
 export interface RenderView {
-  /** 'ez' is the signed field. 'energy' is the time average of |Ez|². */
-  mode: 'ez' | 'energy';
+  /**
+   * 'ez' is the signed field.
+   * 'energy' is the time average of |Ez|².
+   * 'h' is the instantaneous magnetic field magnitude |H| = sqrt(Hx² + Hy²).
+   * 'poynting' is the instantaneous Poynting flux magnitude |E × H| = |Ez|·|H|.
+   */
+  mode: ViewMode;
   /** Kept for older callers. Exposure is the percentile window (lo, hi). */
   gain: number;
   showMaterials: boolean;
-  /** 0 inferno, 1 turbo, 2 coolwarm. Energy views use 0 or 1. Ez uses 2. */
+  /** 0 inferno, 1 turbo, 2 coolwarm. Energy/H/Poynting views use 0 or 1. Ez uses 2. */
   cmap?: number;
   /** Low end of the window. dB for energy, unused for Ez. */
   lo?: number;
   /** High end. dB for energy, |Ez| saturation for the diverging map. */
   hi?: number;
+}
+
+export interface CellSample {
+  ez: number;
+  hx: number;
+  hy: number;
+  /** Hx(x, y - 1) for computing ∂Hx/∂y. */
+  hxPrev: number;
+  /** Hy(x - 1, y) for computing ∂Hy/∂x. */
+  hyPrev: number;
+  /** Packed material word at (x, y). */
+  material: number;
 }
 
 /**
@@ -78,6 +97,8 @@ export interface MaxwellBackend {
   readEz(): Promise<Float32Array>;
   /** Copy the running average of Ez². Same layout as readEz. */
   readEnergy(): Promise<Float32Array>;
+  /** Sample Ez, Hx, Hy (and backward neighbors for curl) + material at specific cells. */
+  sampleCells?(coords: ReadonlyArray<{ x: number; y: number }>): Promise<CellSample[]>;
   dispose(): void;
 }
 

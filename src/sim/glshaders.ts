@@ -219,6 +219,8 @@ precision highp usampler2D;
 
 uniform sampler2D uEz;
 uniform sampler2D uPersist;
+uniform sampler2D uHx;
+uniform sampler2D uHy;
 uniform usampler2D uMat;
 uniform int uWidth;
 uniform int uHeight;
@@ -249,6 +251,18 @@ float samplePersist(int x, int y) {
   int xx = clamp(x, 0, uWidth - 1);
   int yy = clamp(y, 0, uHeight - 1);
   return texelFetch(uPersist, ivec2(xx, yy), 0).r;
+}
+
+float sampleHx(int x, int y) {
+  int xx = clamp(x, 0, uWidth - 1);
+  int yy = clamp(y, 0, uHeight - 1);
+  return texelFetch(uHx, ivec2(xx, yy), 0).r;
+}
+
+float sampleHy(int x, int y) {
+  int xx = clamp(x, 0, uWidth - 1);
+  int yy = clamp(y, 0, uHeight - 1);
+  return texelFetch(uHy, ivec2(xx, yy), 0).r;
 }
 
 ${GLSL_CMAP}
@@ -284,6 +298,19 @@ void main() {
     float db = log(max(trail, 1e-20)) * 4.342944819;
     float span = max(uHi - uLo, 1e-3);
     float t = clamp((db - uLo) / span, 0.0, 1.0);
+    color = uCmap == 1 ? cmapTurbo(t) : cmapInferno(t);
+  } else if (uView == 2) {
+    float hxc = 0.5 * (sampleHx(x, y) + sampleHx(x, y - 1));
+    float hyc = 0.5 * (sampleHy(x, y) + sampleHy(x - 1, y));
+    float hmag = sqrt(hxc * hxc + hyc * hyc);
+    float t = pow(clamp(hmag / max(uHi, 1e-4), 0.0, 1.0), 0.75);
+    color = uCmap == 1 ? cmapTurbo(t) : cmapInferno(t);
+  } else if (uView == 3) {
+    float hxc = 0.5 * (sampleHx(x, y) + sampleHx(x, y - 1));
+    float hyc = 0.5 * (sampleHy(x, y) + sampleHy(x - 1, y));
+    float hmag = sqrt(hxc * hxc + hyc * hyc);
+    float smag = abs(e) * hmag;
+    float t = pow(clamp(sqrt(smag) / max(uHi, 1e-4), 0.0, 1.0), 0.78);
     color = uCmap == 1 ? cmapTurbo(t) : cmapInferno(t);
   } else {
     float t = clamp(0.5 + 0.5 * e / max(uHi, 1e-4), 0.0, 1.0);

@@ -33,7 +33,10 @@ export function parseScene(value: unknown): Scene {
   const sources = Array.isArray(raw.sources)
     ? raw.sources.map(parseSource).filter((s): s is SceneSource => !!s)
     : [];
-  const view = params.view === 'energy' ? 'energy' : 'ez';
+  const view =
+    params.view === 'energy' || params.view === 'h' || params.view === 'poynting' ? params.view : 'ez';
+  const beam = parseBeamParams(params.beam);
+  const lecture = parseLectureParams(params.lecture);
   return {
     version: 1,
     grid: { width, height },
@@ -49,10 +52,41 @@ export function parseScene(value: unknown): Scene {
       simTime: Math.max(0, num(params.simTime) || 0),
       gain: clamp(num(params.gain) || 2.6, 0.05, 20),
       ...(typeof params.text === 'string' ? { text: cleanText(params.text) } : {}),
+      ...(beam ? { beam } : {}),
+      ...(lecture ? { lecture } : {}),
     },
     ...(raw.apartment ? { apartment: parseApartment(raw.apartment) } : {}),
     ...(raw.apartmentFit ? { apartmentFit: parseFit(raw.apartmentFit) } : {}),
   };
+}
+
+function parseBeamParams(value: unknown) {
+  if (!value || typeof value !== 'object') return undefined;
+  const b = value as Record<string, unknown>;
+  const elements = clamp(Math.round(num(b.elements) || 12), 4, 32);
+  const spacingLambda = clamp(num(b.spacingLambda) || 0.5, 0.25, 1.5);
+  return {
+    elements,
+    spacingLambda,
+    ...(typeof b.autoSweep === 'boolean' ? { autoSweep: b.autoSweep } : {}),
+    ...(typeof b.reflector === 'boolean' ? { reflector: b.reflector } : {}),
+  };
+}
+
+function parseLectureParams(value: unknown) {
+  if (!value || typeof value !== 'object') return undefined;
+  const l = value as Record<string, unknown>;
+  const out: { speed?: number; probes?: Array<{ x: number; y: number }> } = {};
+  if (typeof l.speed === 'number' && Number.isFinite(l.speed)) {
+    out.speed = clamp(l.speed, 0.05, 8);
+  }
+  if (Array.isArray(l.probes)) {
+    out.probes = l.probes
+      .filter((p): p is { x: number; y: number } => Boolean(p && typeof p === 'object' && typeof (p as { x?: unknown }).x === 'number' && typeof (p as { y?: unknown }).y === 'number'))
+      .slice(0, 8)
+      .map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** Keep the diffracted name inside the hash. The stencil is rebuilt from shapes. */

@@ -36,7 +36,10 @@ describe('demos registry & routing', () => {
 
     const beam = resolveRoute('?demo=beam');
     expect(beam.kind).toBe('demo');
-    if (beam.kind === 'demo') expect(beam.preset).toBe('phased-array');
+    if (beam.kind === 'demo') expect(beam.preset).toBe('beam');
+
+    const lecture = resolveRoute('?lecture=1');
+    expect(lecture.kind).toBe('demo');
 
     const wifi = resolveRoute('?preset=wifi');
     expect(wifi.kind).toBe('demo');

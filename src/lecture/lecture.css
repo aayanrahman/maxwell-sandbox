@@ -1,0 +1,304 @@
+.lecture-bar,
+.lecture-eq,
+.lecture-scope {
+  position: fixed;
+  z-index: var(--z-chrome, 20);
+  font-family: var(--font-sans);
+}
+
+.lecture-bar[hidden],
+.lecture-eq[hidden],
+.lecture-scope[hidden] {
+  display: none !important;
+}
+
+body.lecture-mode .toolbar,
+body.lecture-mode .readout,
+body.lecture-mode .stats {
+  display: none !important;
+}
+
+/* When minimal demo chrome is active, hide duplicate pause/share/exit controls already in the top-right bar */
+body[data-chrome="minimal"] .lecture-bar .lecture-pause,
+body[data-chrome="minimal"] .lecture-bar .lecture-copy,
+body[data-chrome="minimal"] .lecture-bar .lecture-exit {
+  display: none;
+}
+
+.lecture-bar {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(14px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  max-width: calc(100vw - 28px);
+}
+
+.lecture-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.lecture-btn,
+.lecture-select {
+  height: 32px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill, 9999px);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  padding: 0 11px;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  transition:
+    background var(--dur-fast, 150ms) var(--ease-std, ease),
+    border-color var(--dur-fast, 150ms) var(--ease-std, ease),
+    color var(--dur-fast, 150ms) var(--ease-std, ease);
+}
+
+.lecture-select {
+  background: var(--bg-surface, #0f1522);
+  max-width: 140px;
+}
+
+.lecture-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--glass-border-strong);
+}
+
+.lecture-btn[aria-pressed="true"] {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+
+.lecture-btn.lecture-copy {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--text-inverse);
+  font-weight: 600;
+}
+
+.lecture-speed {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  height: 32px;
+  font-size: var(--text-sm, 12px);
+  color: var(--text-secondary);
+}
+
+.lecture-speed input[type="range"] {
+  width: 92px;
+  accent-color: var(--accent);
+  touch-action: pan-x;
+}
+
+.lecture-speed b {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  min-width: 3.2em;
+  text-align: right;
+}
+
+/* Equation overlay card */
+.lecture-eq {
+  left: 14px;
+  bottom: 72px;
+  width: min(392px, calc(100vw - 28px));
+  padding: 11px 13px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm, 12px);
+  line-height: 1.5;
+  pointer-events: auto;
+}
+
+.lecture-eq-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: var(--text-xs, 11px);
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.lecture-eq-dom {
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--glass-border);
+  color: var(--text-secondary);
+}
+
+.lecture-eq-dom[data-dom="curl"] {
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+  background: var(--accent-dim);
+}
+
+.lecture-eq-dom[data-dom="loss"] {
+  border-color: rgba(251, 191, 36, 0.4);
+  color: var(--status-soon, #fbbf24);
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.lecture-eq-dom[data-dom="source"] {
+  border-color: rgba(52, 211, 153, 0.4);
+  color: var(--status-live, #34d399);
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.lecture-eq-dom[data-dom="pec"] {
+  border-color: var(--glass-border-strong);
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.lecture-eq-line {
+  white-space: nowrap;
+  overflow-x: auto;
+  color: var(--text-secondary);
+}
+
+.eq-term {
+  padding: 1px 4px;
+  border-radius: 4px;
+  transition: background var(--dur-fast, 150ms) ease, color var(--dur-fast, 150ms) ease;
+}
+
+.eq-term.active[data-term="curl"] {
+  background: var(--accent-dim);
+  color: var(--accent-bright);
+}
+
+.eq-term.active[data-term="loss"] {
+  background: rgba(251, 191, 36, 0.22);
+  color: #fde68a;
+}
+
+.eq-term.active[data-term="source"] {
+  background: rgba(52, 211, 153, 0.22);
+  color: #6ee7b7;
+}
+
+.eq-term.active[data-term="pec"] {
+  background: rgba(148, 163, 184, 0.24);
+  color: var(--text-primary);
+}
+
+.lecture-eq-cell {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--glass-border);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-xs, 11px);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Probe oscilloscope card */
+.lecture-scope {
+  right: 14px;
+  bottom: 72px;
+  width: min(300px, calc(100vw - 28px));
+  padding: 10px 11px;
+  pointer-events: auto;
+}
+
+.lecture-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs, 11px);
+  color: var(--text-secondary);
+}
+
+.lecture-scope-clear {
+  height: 22px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 0 7px;
+  font-size: var(--text-xs, 11px);
+  cursor: pointer;
+}
+
+.lecture-scope-clear:hover {
+  border-color: var(--glass-border-strong);
+  color: var(--text-primary);
+}
+
+.lecture-scope-canvas {
+  display: block;
+  width: 100%;
+  height: 96px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xs, 6px);
+}
+
+.lecture-scope-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs, 11px);
+  font-variant-numeric: tabular-nums;
+}
+
+.lecture-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill, 9999px);
+  cursor: pointer;
+}
+
+.lecture-chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+@media (max-width: 900px) {
+  .lecture-bar {
+    flex-wrap: wrap;
+    border-radius: var(--radius-md, 12px);
+    gap: 5px;
+    padding: 6px 8px;
+  }
+  .lecture-btn,
+  .lecture-select {
+    height: 30px;
+    padding: 0 9px;
+    font-size: var(--text-xs, 11px);
+  }
+  .lecture-eq {
+    bottom: 116px;
+    font-size: 11px;
+  }
+  .lecture-scope {
+    bottom: 244px;
+  }
+}
