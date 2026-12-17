@@ -42,10 +42,6 @@
   display: block;
 }
 
-.studio-stage-frame canvas[data-view="ez"] {
-  filter: invert(0.948) hue-rotate(180deg) saturate(1.55) contrast(1.08);
-}
-
 .studio-pane {
   display: flex;
   flex-direction: column;
