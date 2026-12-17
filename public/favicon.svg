@@ -1,5 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="7" fill="#07080c"/>
-  <path d="M4 20c3-8 5-8 8 0s5 8 8 0 5-8 8 0" fill="none" stroke="#e15b64" stroke-width="1.7" stroke-linecap="round"/>
-  <path d="M4 13c3-6 5-6 8 0s5 6 8 0 5-6 8 0" fill="none" stroke="#7eb0e8" stroke-width="1.7" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#05070c"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#a5f3fc"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#fde68a"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="13.5" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+  <path d="M8 38c6-16 10-16 16 0s10 16 16 0 10-16 16 0" fill="none" stroke="url(#amber)" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M8 26c6-13 10-13 16 0s10 13 16 0 10-13 16 0" fill="none" stroke="url(#cyan)" stroke-width="3.6" stroke-linecap="round"/>
 </svg>

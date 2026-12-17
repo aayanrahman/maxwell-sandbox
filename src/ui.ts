@@ -79,10 +79,30 @@ function downloadText(name: string, text: string, type: string) {
   URL.revokeObjectURL(a.href);
 }
 
-export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
+export interface StartAppOptions {
+  /** Override preset when launching from a demo route such as `?demo=beam`. */
+  presetOverride?: string;
+  /** Called whenever FPS or backend readout updates. */
+  onStatus?: (status: string) => void;
+  /** Called whenever paused state changes (e.g. via Space or toolbar). */
+  onPauseChange?: (paused: boolean) => void;
+}
+
+export interface StartAppHandle {
+  togglePause: () => boolean;
+  isPaused: () => boolean;
+  copyShareLink: () => Promise<boolean>;
+  dispose: () => void;
+}
+
+export async function startApp(
+  root: HTMLElement,
+  canvas: HTMLCanvasElement,
+  options: StartAppOptions = {},
+): Promise<StartAppHandle | undefined> {
   const q = new URLSearchParams(location.search);
   const budget = Number(canvas.dataset.grid) || 512;
-  let scene = await initialScene(budget);
+  let scene = await initialScene(budget, options.presetOverride);
   normalizeTiming(scene);
   if (q.get('view') === 'energy') scene.params.view = 'energy';
   const steerQ = Number(q.get('steer'));
@@ -534,10 +554,14 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     host.setView(scene.params.view === 'energy' ? 'ez' : 'energy');
     scheduleHash();
   });
-  ui.pause.addEventListener('click', () => {
-    paused = !paused;
+  const setPausedState = (next: boolean) => {
+    paused = next;
     ui.pause.textContent = paused ? 'Play' : 'Pause';
     ui.pause.setAttribute('aria-pressed', paused ? 'true' : 'false');
+    options.onPauseChange?.(paused);
+  };
+  ui.pause.addEventListener('click', () => {
+    setPausedState(!paused);
   });
   let reverse = false;
   ui.rewind.hidden = typeof backend.stepBackward !== 'function';
@@ -644,7 +668,7 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       paint();
     });
   }
-  ui.copy.addEventListener('click', () => {
+  const copyShareLink = () => {
     scene.params.simTime = backend.time;
     const pending = encodeScene(scene).then((payload) => {
       if (payload.length > MAX_HASH) {
@@ -658,17 +682,21 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     });
     // ClipboardItem takes the promise so iOS still counts this click as the
     // user gesture after deflate finishes. execCommand covers older WebViews.
-    void copyPending(pending).then((ok) => {
+    return copyPending(pending);
+  };
+  ui.copy.addEventListener('click', () => {
+    void copyShareLink().then((ok) => {
       toast(ui, ok ? 'Link copied' : 'Link is in the address bar');
     });
   });
 
-  window.addEventListener('keydown', (e) => {
+  const onWindowKeyDown = (e: KeyboardEvent) => {
     if (e.code === 'Space' && e.target === document.body) {
       e.preventDefault();
-      ui.pause.click();
+      setPausedState(!paused);
     }
-  });
+  };
+  window.addEventListener('keydown', onWindowKeyDown);
   const layoutCanvas = () => {
     const bar = ui.toolbar.getBoundingClientRect().height || 0;
     const availW = window.innerWidth;
@@ -1137,7 +1165,10 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
   let frames = 0;
   let last = performance.now();
   let fps = 0;
+  let disposed = false;
+  let rafId = 0;
   const loop = (now: number) => {
+    if (disposed) return;
     frames++;
     if (now - last > 500) {
       fps = (frames * 1000) / (now - last);
@@ -1145,9 +1176,10 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
       last = now;
       ui.fps.textContent = `${fps.toFixed(0)} fps`;
       document.body.dataset.fps = fps.toFixed(1);
+      options.onStatus?.(`${fps.toFixed(0)} fps · ${backend.kind}`);
     }
     if (swapping) {
-      requestAnimationFrame(loop);
+      rafId = requestAnimationFrame(loop);
       return;
     }
     if (!paused) {
@@ -1167,13 +1199,31 @@ export async function startApp(root: HTMLElement, canvas: HTMLCanvasElement) {
     if (frameN % 24 === 0) void sampleExposure();
     paint();
     if (!document.body.dataset.ready) document.body.dataset.ready = '1';
-    requestAnimationFrame(loop);
+    rafId = requestAnimationFrame(loop);
   };
   layoutCanvas();
-  requestAnimationFrame(loop);
+  rafId = requestAnimationFrame(loop);
+
+  return {
+    togglePause() {
+      setPausedState(!paused);
+      return paused;
+    },
+    isPaused: () => paused,
+    copyShareLink,
+    dispose() {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(hashTimer);
+      window.clearTimeout(textTimer);
+      window.removeEventListener('resize', layoutCanvas);
+      window.removeEventListener('keydown', onWindowKeyDown);
+      backend.dispose();
+    },
+  };
 }
 
-async function initialScene(budget: number): Promise<Scene> {
+async function initialScene(budget: number, presetOverride?: string): Promise<Scene> {
   const search = new URLSearchParams(location.search);
   if (search.get('demo') === '1') {
     const scene = presetWifi(budget, budget);
@@ -1199,7 +1249,7 @@ async function initialScene(budget: number): Promise<Scene> {
       /* fall through to a preset */
     }
   }
-  const preset = search.get('preset') ?? 'wifi';
+  const preset = presetOverride ?? search.get('preset') ?? 'wifi';
   if (preset === 'text') return presetText(budget, budget, search.get('t'));
   if (preset === 'wifi' || preset === 'floorplan' || preset === 'wi-fi') return presetWifi(budget, budget);
   return presetById(preset, budget, budget);
@@ -1236,21 +1286,21 @@ function buildChrome(root: HTMLElement, scene: Scene) {
   root.insertAdjacentHTML(
     'beforeend',
     `
-    <header class="hud">
+    <header class="hud uk-auto-hide">
       <h1 class="mark">maxwell</h1>
       <p class="sub"></p>
       <p class="blurb"></p>
     </header>
-    <div class="readout" aria-live="polite">
+    <div class="readout uk-auto-hide" aria-live="polite">
       <div class="readout-scale"></div>
       <div class="readout-note"></div>
       <div class="readout-err"></div>
     </div>
-    <div class="stats"><strong class="fps">— fps</strong><div class="grid"></div></div>
+    <div class="stats uk-auto-hide"><strong class="fps">— fps</strong><div class="grid"></div></div>
     <div class="legend"></div>
     <div id="ring" hidden></div>
     <div id="pen" hidden></div>
-    <div class="toolbar" role="toolbar" aria-label="Simulation controls">
+    <div class="toolbar uk-auto-hide" role="toolbar" aria-label="Simulation controls">
       <select class="preset" aria-label="Preset"></select>
       <div class="apt">
         <div class="group" role="group" aria-label="Wall material">
