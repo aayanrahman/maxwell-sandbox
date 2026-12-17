@@ -289,6 +289,8 @@ struct Params {
 @group(0) @binding(1) var<storage, read> ez: array<f32>;
 @group(0) @binding(2) var<storage, read> material: array<u32>;
 @group(0) @binding(3) var<storage, read> persist: array<f32>;
+@group(0) @binding(4) var<storage, read> hx: array<f32>;
+@group(0) @binding(5) var<storage, read> hy: array<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4f,
@@ -342,6 +344,22 @@ fn sample_persist(x: i32, y: i32) -> f32 {
   return persist[at(u32(xx), u32(yy))];
 }
 
+fn sample_hx(x: i32, y: i32) -> f32 {
+  let w = i32(params.width);
+  let h = i32(params.height);
+  let xx = clamp(x, 0, w - 1);
+  let yy = clamp(y, 0, h - 1);
+  return hx[at(u32(xx), u32(yy))];
+}
+
+fn sample_hy(x: i32, y: i32) -> f32 {
+  let w = i32(params.width);
+  let h = i32(params.height);
+  let xx = clamp(x, 0, w - 1);
+  let yy = clamp(y, 0, h - 1);
+  return hy[at(u32(xx), u32(yy))];
+}
+
 ${WGSL_CMAP}
 
 fn wall_rgb(kind: u32) -> vec3f {
@@ -384,6 +402,21 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     } else {
       color = cmap_inferno(t);
     }
+  } else if (params.view_mode == 2u) {
+    // Instantaneous |H| = sqrt(Hx² + Hy²) centered on the Ez node.
+    let hxc = 0.5 * (sample_hx(x, y) + sample_hx(x, y - 1));
+    let hyc = 0.5 * (sample_hy(x, y) + sample_hy(x - 1, y));
+    let hmag = sqrt(hxc * hxc + hyc * hyc);
+    let t = pow(clamp(hmag / max(params.hi, 1e-4), 0.0, 1.0), 0.75);
+    color = select(cmap_inferno(t), cmap_turbo(t), params.cmap == 1u);
+  } else if (params.view_mode == 3u) {
+    // Instantaneous Poynting flux magnitude |S| = |E × H| = |Ez|·|H|.
+    let hxc = 0.5 * (sample_hx(x, y) + sample_hx(x, y - 1));
+    let hyc = 0.5 * (sample_hy(x, y) + sample_hy(x - 1, y));
+    let hmag = sqrt(hxc * hxc + hyc * hyc);
+    let smag = abs(e) * hmag;
+    let t = pow(clamp(sqrt(smag) / max(params.hi, 1e-4), 0.0, 1.0), 0.78);
+    color = select(cmap_inferno(t), cmap_turbo(t), params.cmap == 1u);
   } else {
     let t = clamp(0.5 + 0.5 * e / max(params.hi, 1e-4), 0.0, 1.0);
     color = cmap_coolwarm(t);
