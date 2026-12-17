@@ -4,6 +4,8 @@
  * The same stops feed the overlay dots and the WGSL/GLSL shaders.
  */
 
+import { FIELD_COLORMAPS } from './ui-kit/colormaps';
+
 export type Rgb = [number, number, number];
 
 /** Matplotlib inferno, sampled. Dark at 0, yellow-white at 1. */
@@ -22,16 +24,13 @@ export const INFERNO: readonly Rgb[] = [
   [0.988362, 0.998364, 0.644924],
 ];
 
-/** Moreland coolwarm, light in the middle so a quiet field still reads. */
-export const COOLWARM: readonly Rgb[] = [
-  [0.23, 0.299, 0.754],
-  [0.417, 0.565, 0.925],
-  [0.706, 0.765, 0.91],
-  [0.965, 0.945, 0.918],
-  [0.95, 0.72, 0.62],
-  [0.867, 0.404, 0.322],
-  [0.706, 0.016, 0.15],
-];
+/**
+ * Dark-lab diverging colormap from ui-kit (`lab`):
+ * Deep ice cyan (-) -> midnight obsidian (0) -> warm incandescent amber (+).
+ * Zero-field regions blend into `#05070c` lab surfaces instead of light cream.
+ */
+const LAB_STOPS = FIELD_COLORMAPS.find((c) => c.id === 'lab')!.stops;
+export const COOLWARM: readonly Rgb[] = LAB_STOPS.map(([r, g, b]) => [r, g, b]);
 
 /**
  * Google turbo polynomial (Mikhailov, 2019).
