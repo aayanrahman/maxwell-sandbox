@@ -1,4 +1,5 @@
 import './style.css';
+import { createGlassPanel } from '../../ui-kit';
 import { createMaxwellBackend, detectBackendKind } from '../../sim/create';
 import { WebGPUUnavailableError, type MaxwellBackend, type RenderView } from '../../sim/types';
 import {
@@ -19,7 +20,6 @@ import { FoodHeatTracker, measureForkTips, type ForkTipReading, type HeatStats }
 import { MicrowaveRenderer } from './renderer';
 
 const FOOD_ORDER: FoodKind[] = ['chocolate', 'water', 'plate', 'fork', 'empty'];
-const IDLE_HIDE_MS = 4500;
 
 function chooseMicrowaveGrid(search: string, backend: 'webgpu' | 'webgl2'): number {
   const q = new URLSearchParams(search);
@@ -53,7 +53,10 @@ function captionFor(state: MicrowaveSimState): string {
   return FOOD_SPECS[state.food].caption;
 }
 
-export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasElement) {
+export async function startMicrowaveDemo(
+  root: HTMLElement,
+  canvas: HTMLCanvasElement,
+): Promise<() => void> {
   const q = new URLSearchParams(location.search);
   const backendKind = await detectBackendKind();
   const gridSize = chooseMicrowaveGrid(location.search, backendKind);
@@ -61,12 +64,9 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
 
   const mwRoot = document.createElement('div');
   mwRoot.className = 'mw-root';
-  if (q.get('idle') === '1') mwRoot.classList.add('mw-idle');
 
   const stage = document.createElement('div');
   stage.className = 'mw-stage';
-
-  // Move existing #sim canvas into the centered square stage so aspect ratio is always 1:1.
   stage.append(canvas);
 
   const overlay = document.createElement('canvas');
@@ -74,31 +74,27 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
   stage.append(overlay);
   mwRoot.append(stage);
 
-  // Top bar: brand + compact live telemetry
-  const topbar = document.createElement('header');
-  topbar.className = 'mw-topbar mw-chrome';
-  topbar.innerHTML = `
-    <div class="mw-brand">
-      <a class="mw-back" href="./" title="Back to Maxwell Sandbox">← Sandbox</a>
-      <h1 class="mw-title">Microwave Oven <span>2.45 GHz</span></h1>
-    </div>
-    <div class="mw-metrics">
-      <div class="mw-pill mw-pill-accent" id="mw-c-pill" hidden>c ≈ <strong id="mw-c-val">3.00×10⁸</strong> m/s</div>
-      <div class="mw-pill" id="mw-uni-pill">Uniformity <strong id="mw-uni-val">—</strong></div>
-      <div class="mw-pill" id="mw-temp-pill">Peak <strong id="mw-temp-val">22°C</strong></div>
-      <div class="mw-pill"><strong id="mw-fps-val">—</strong> fps · <span id="mw-backend-val">${backendKind}</span></div>
-    </div>
-  `;
-  mwRoot.append(topbar);
+  // Caption + compact telemetry strip (auto-hides with demoChrome via .uk-auto-hide)
+  const hudTop = document.createElement('div');
+  hudTop.className = 'mw-hud-top uk-auto-hide';
 
-  // One-line plain-English caption
   const captionEl = document.createElement('div');
-  captionEl.className = 'mw-caption mw-chrome';
-  mwRoot.append(captionEl);
+  captionEl.className = 'mw-caption';
 
-  // Bottom big-control dock
-  const dock = document.createElement('nav');
-  dock.className = 'mw-dock mw-chrome';
+  const metricsPanel = createGlassPanel('mw-metrics uk-glass-pill');
+  metricsPanel.innerHTML = `
+    <span class="mw-pill mw-pill-accent" id="mw-c-pill" hidden>c ≈ <strong id="mw-c-val">3.00×10⁸</strong> m/s</span>
+    <span class="mw-pill" id="mw-uni-pill">Uniformity <strong id="mw-uni-val">—</strong></span>
+    <span class="mw-pill" id="mw-temp-pill">Peak <strong id="mw-temp-val">22°C</strong></span>
+    <span class="mw-pill"><strong id="mw-fps-val">—</strong> fps · <span id="mw-backend-val">${backendKind}</span></span>
+  `;
+
+  hudTop.append(captionEl, metricsPanel);
+  mwRoot.append(hudTop);
+
+  // Bottom big-control dock using ui-kit glass panel + buttons
+  const dock = createGlassPanel('mw-dock uk-auto-hide');
+  dock.setAttribute('role', 'toolbar');
   dock.setAttribute('aria-label', 'Microwave controls');
 
   const foodGroup = document.createElement('div');
@@ -107,7 +103,7 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
   for (const kind of FOOD_ORDER) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'mw-btn';
+    btn.className = 'uk-btn mw-btn mw-btn-food';
     btn.textContent = FOOD_SPECS[kind].shortLabel;
     btn.dataset.food = kind;
     foodButtons.set(kind, btn);
@@ -120,25 +116,24 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
   const toggleGroup = document.createElement('div');
   toggleGroup.className = 'mw-group';
 
-  const makeToggle = (label: string, extraClass = '') => {
+  const makeBtn = (label: string, extraClass = '') => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = `mw-btn ${extraClass}`.trim();
+    b.className = `uk-btn mw-btn ${extraClass}`.trim();
     b.textContent = label;
     return b;
   };
 
-  const turntableBtn = makeToggle('Turntable', 'mw-btn-toggle');
-  const stirrerBtn = makeToggle('Mode Stirrer', 'mw-btn-toggle');
-  const viewBtn = makeToggle('Field Heat', 'mw-btn-toggle');
-  const resetBtn = makeToggle('Reset Heat');
-  const pauseBtn = makeToggle('Pause');
+  const turntableBtn = makeBtn('Turntable', 'mw-btn-toggle');
+  const stirrerBtn = makeBtn('Mode Stirrer', 'mw-btn-toggle');
+  const viewBtn = makeBtn('Show Waves', 'mw-btn-toggle');
+  const resetBtn = makeBtn('Reset Heat');
+  const pauseBtn = makeBtn('Pause');
 
   toggleGroup.append(turntableBtn, stirrerBtn, viewBtn, resetBtn, pauseBtn);
   dock.append(foodGroup, sep, toggleGroup);
   mwRoot.append(dock);
 
-  root.innerHTML = '';
   root.append(mwRoot);
 
   // Create WebGPU / WebGL2 FDTD backend
@@ -160,20 +155,21 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
       <h2 style="margin:0 0 8px">WebGPU / WebGL2 required</h2>
       <p style="color:#94a3b8;margin:0">${msg}</p>
     </div>`;
-    return;
+    return () => {
+      mwRoot.remove();
+    };
   }
 
-  const cPill = topbar.querySelector<HTMLElement>('#mw-c-pill')!;
-  const cVal = topbar.querySelector<HTMLElement>('#mw-c-val')!;
-  const uniPill = topbar.querySelector<HTMLElement>('#mw-uni-pill')!;
-  const uniVal = topbar.querySelector<HTMLElement>('#mw-uni-val')!;
-  const tempPill = topbar.querySelector<HTMLElement>('#mw-temp-pill')!;
-  const tempVal = topbar.querySelector<HTMLElement>('#mw-temp-val')!;
-  const fpsVal = topbar.querySelector<HTMLElement>('#mw-fps-val')!;
-  const backendVal = topbar.querySelector<HTMLElement>('#mw-backend-val')!;
+  const cPill = metricsPanel.querySelector<HTMLElement>('#mw-c-pill')!;
+  const cVal = metricsPanel.querySelector<HTMLElement>('#mw-c-val')!;
+  const uniPill = metricsPanel.querySelector<HTMLElement>('#mw-uni-pill')!;
+  const uniVal = metricsPanel.querySelector<HTMLElement>('#mw-uni-val')!;
+  const tempPill = metricsPanel.querySelector<HTMLElement>('#mw-temp-pill')!;
+  const tempVal = metricsPanel.querySelector<HTMLElement>('#mw-temp-val')!;
+  const fpsVal = metricsPanel.querySelector<HTMLElement>('#mw-fps-val')!;
+  const backendVal = metricsPanel.querySelector<HTMLElement>('#mw-backend-val')!;
   backendVal.textContent = backend.kind;
 
-  // Initial state (supports query params for scripted clips/testing: ?food=water&turntable=1&stirrer=1&view=energy)
   const initialFood = FOOD_ORDER.includes(q.get('food') as FoodKind)
     ? (q.get('food') as FoodKind)
     : 'chocolate';
@@ -188,6 +184,8 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
   };
   let viewMode: 'ez' | 'energy' = q.get('view') === 'ez' ? 'ez' : 'energy';
   let paused = false;
+  let disposed = false;
+  let rafId = 0;
 
   const matBuf = new Uint32Array(gridSize * gridSize);
   const heatTracker = new FoodHeatTracker();
@@ -244,82 +242,35 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
     syncUi();
   };
 
-  // Wire controls
   for (const [kind, btn] of foodButtons) {
-    btn.addEventListener('click', () => {
-      wakeChrome();
-      setFood(kind);
-    });
+    btn.addEventListener('click', () => setFood(kind));
   }
 
   turntableBtn.addEventListener('click', () => {
-    wakeChrome();
     state.turntableOn = !state.turntableOn;
     syncUi();
   });
 
   stirrerBtn.addEventListener('click', () => {
-    wakeChrome();
     state.stirrerOn = !state.stirrerOn;
     syncMaterials();
     syncUi();
   });
 
   viewBtn.addEventListener('click', () => {
-    wakeChrome();
     viewMode = viewMode === 'ez' ? 'energy' : 'ez';
     syncUi();
   });
 
   resetBtn.addEventListener('click', () => {
-    wakeChrome();
     heatTracker.reset();
     lastStats = heatTracker.computeStats(state.food);
   });
 
   pauseBtn.addEventListener('click', () => {
-    wakeChrome();
     paused = !paused;
     syncUi();
   });
-
-  // Idle auto-hide for clean screen recording
-  let idleTimer = 0;
-  let hoveringControls = false;
-
-  const scheduleIdle = () => {
-    window.clearTimeout(idleTimer);
-    if (hoveringControls || paused || dragging) return;
-    idleTimer = window.setTimeout(() => {
-      if (!hoveringControls && !paused && !dragging) {
-        mwRoot.classList.add('mw-idle');
-      }
-    }, IDLE_HIDE_MS);
-  };
-
-  const wakeChrome = () => {
-    mwRoot.classList.remove('mw-idle');
-    scheduleIdle();
-  };
-
-  dock.addEventListener('pointerenter', () => {
-    hoveringControls = true;
-    wakeChrome();
-  });
-  dock.addEventListener('pointerleave', () => {
-    hoveringControls = false;
-    scheduleIdle();
-  });
-  topbar.addEventListener('pointerenter', () => {
-    hoveringControls = true;
-    wakeChrome();
-  });
-  topbar.addEventListener('pointerleave', () => {
-    hoveringControls = false;
-    scheduleIdle();
-  });
-  mwRoot.addEventListener('pointermove', () => wakeChrome(), { passive: true });
-  mwRoot.addEventListener('pointerdown', () => wakeChrome(), { passive: true });
 
   // Pointer drag + trackpad wheel rotation inside the cavity
   const clientToCm = (clientX: number, clientY: number) => {
@@ -342,7 +293,6 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
     dragStartFoodY = state.foodOffsetYCm;
     dragStartPtrX = pt.x;
     dragStartPtrY = pt.y;
-    wakeChrome();
   });
 
   canvas.addEventListener('pointermove', (ev) => {
@@ -362,28 +312,23 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
     if (!dragging) return;
     dragging = false;
     canvas.classList.remove('mw-dragging');
-    scheduleIdle();
   };
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
 
-  // Trackpad / mouse wheel rotates the food smoothly when turntable is off
   canvas.addEventListener(
     'wheel',
     (ev) => {
       if (state.food === 'empty') return;
       ev.preventDefault();
-      wakeChrome();
       state.foodAngleRad += (ev.deltaY + ev.deltaX) * 0.0025;
       materialsDirty = true;
     },
     { passive: false },
   );
 
-  // Keyboard shortcuts
-  window.addEventListener('keydown', (ev) => {
+  const onKeyDown = (ev: KeyboardEvent) => {
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
-    wakeChrome();
     if (ev.code === 'Space') {
       ev.preventDefault();
       paused = !paused;
@@ -404,7 +349,8 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
     } else if (ev.key >= '1' && ev.key <= '5') {
       setFood(FOOD_ORDER[Number(ev.key) - 1]);
     }
-  });
+  };
+  window.addEventListener('keydown', onKeyDown);
 
   // Initialize materials, sources, and pre-warm so standing waves are live immediately on frame 0!
   heatTracker.configure(state.food, layout.omega, true);
@@ -435,7 +381,6 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
   let lastReadMs = lastFrameMs;
   let fpsAccum = 0;
   let fpsFrames = 0;
-  let fpsDisplay = 0;
   let frameCount = 0;
 
   const measureEmptySpacing = (energy: Float32Array, lay: MicrowaveLayout) => {
@@ -471,18 +416,16 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
     }
   };
 
-  if (q.get('idle') !== '1') scheduleIdle();
-
   const tick = (nowMs: number) => {
+    if (disposed) return;
     const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
     frameCount++;
 
-    // FPS meter
     fpsAccum += dtSec;
     fpsFrames++;
     if (fpsAccum >= 0.5) {
-      fpsDisplay = Math.round(fpsFrames / fpsAccum);
+      const fpsDisplay = Math.round(fpsFrames / fpsAccum);
       fpsVal.textContent = String(fpsDisplay);
       document.body.dataset.fps = String(fpsDisplay);
       fpsAccum = 0;
@@ -490,7 +433,6 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
     }
 
     if (!paused) {
-      // Smooth turntable and mode-stirrer rotation
       if (state.turntableOn) {
         state.foodAngleRad = (state.foodAngleRad + dtSec * 0.85) % (Math.PI * 2);
         if (frameCount % 3 === 0) materialsDirty = true;
@@ -506,7 +448,6 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
       backend.step(stepsPerFrame);
       document.body.dataset.simt = backend.time.toFixed(1);
 
-      // Non-blocking energy readback every 4 frames for heat accumulation & fork tip sparks
       const readInterval = backend.kind === 'webgl2' ? 6 : 4;
       if (!readBusy && frameCount % readInterval === 0) {
         readBusy = true;
@@ -515,6 +456,7 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
         backend
           .readEnergy()
           .then((energy) => {
+            if (disposed) return;
             if (state.food === 'fork') {
               forkTips = measureForkTips(energy, layout, state);
             } else if (state.food === 'empty') {
@@ -533,14 +475,12 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
       }
     }
 
-    // Render pure EM field on GPU (showMaterials: false so waves remain visible inside food!)
     const view: RenderView =
       viewMode === 'energy'
         ? { mode: 'energy', gain: 1, showMaterials: false, cmap: 0, lo: -30, hi: -11 }
         : { mode: 'ez', gain: 1, showMaterials: false, cmap: 2, lo: -32, hi: 0.28 };
     backend.render(view);
 
-    // Render cavity walls, turntable, stirrer, translucent food + melt map, sparks, and caliper
     const { w, h } = resizeOverlay();
     renderer.draw(overlayCtx, w, h, {
       layout,
@@ -553,8 +493,16 @@ export async function startMicrowaveDemo(root: HTMLElement, canvas: HTMLCanvasEl
       dragging,
     });
 
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
   };
 
-  requestAnimationFrame(tick);
+  rafId = requestAnimationFrame(tick);
+
+  return () => {
+    disposed = true;
+    cancelAnimationFrame(rafId);
+    window.removeEventListener('keydown', onKeyDown);
+    backend.dispose();
+    mwRoot.remove();
+  };
 }
