@@ -121,6 +121,9 @@ if (initialParams.get('selftest') === '1') {
       onPauseChange(paused) {
         chrome?.syncPaused(paused);
       },
+      onLectureChange(active) {
+        chrome?.syncLectureMode(active);
+      },
     });
 
     if (seq !== navSeq) {
@@ -135,6 +138,8 @@ if (initialParams.get('selftest') === '1') {
         onBack: goHome,
         isPaused: () => handle.isPaused(),
         togglePause: () => handle.togglePause(),
+        isLectureMode: () => handle.isLectureMode(),
+        toggleLectureMode: () => handle.toggleLectureMode(),
         copyShareLink: () => handle.copyShareLink(),
         getStatusText: () => backendKind,
       });

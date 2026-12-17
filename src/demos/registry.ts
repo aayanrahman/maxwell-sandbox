@@ -65,7 +65,7 @@ const DEFAULT_DEMOS: DemoDefinition[] = [
     href: '?demo=beam',
     match: { param: 'demo', value: 'beam' },
     status: 'live',
-    preset: 'phased-array',
+    preset: 'beam',
     preview: 'beam',
     colormap: 'lab',
     ogImage: 'og/beam.png',
@@ -218,6 +218,11 @@ const KNOWN_SANDBOX_PRESETS: Record<string, { title: string; explainer: string; 
     explainer: DEFAULT_DEMOS[2].explainer,
     tag: 'Interactive',
   },
+  beam: {
+    title: 'Beam Steering',
+    explainer: DEFAULT_DEMOS[1].explainer,
+    tag: 'Phased Array',
+  },
   'phased-array': {
     title: 'Beam Steering',
     explainer: DEFAULT_DEMOS[1].explainer,
@@ -331,6 +336,12 @@ export function resolveRoute(search: string, hash = ''): ResolvedRoute {
         : base,
       preset: presetParam,
     };
+  }
+
+  // Direct lecture mode link without a specific demo/preset opens the live sandbox in Lecture Mode.
+  if (q.get('lecture') === '1') {
+    const sandbox = findDemoById('sandbox')!;
+    return { kind: 'demo', demo: sandbox, preset: 'double-slit' };
   }
 
   return { kind: 'gallery' };

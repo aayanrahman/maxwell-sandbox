@@ -57,7 +57,7 @@ export class BeamDemoController {
     this.host = host;
 
     this.panel = document.createElement('aside');
-    this.panel.className = 'beam-panel';
+    this.panel.className = 'beam-panel uk-glass uk-auto-hide';
     this.panel.hidden = true;
     this.panel.setAttribute('aria-label', 'Beam steering controls');
     this.panel.innerHTML = `

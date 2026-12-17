@@ -319,9 +319,10 @@ button.copy:hover {
   color: var(--text-inverse);
 }
 
-/* When minimal chrome is active, hide duplicate pause/copy in bottom dock to keep chrome uncluttered */
+/* When minimal chrome is active, hide duplicate pause/copy/lecture in bottom dock to keep chrome uncluttered */
 body[data-chrome="minimal"] .toolbar button.pause,
-body[data-chrome="minimal"] .toolbar button.copy {
+body[data-chrome="minimal"] .toolbar button.copy,
+body[data-chrome="minimal"] .toolbar button.lecture-toggle {
   display: none;
 }
 

@@ -53,18 +53,16 @@ export class LectureController {
   private hoverCell: { x: number; y: number } | null = null;
   private sampleBusy = false;
   private frameCounter = 0;
-  private idleTimer = 0;
 
   private readonly onPointerMoveBound: (e: PointerEvent) => void;
   private readonly onPointerDownBound: (e: PointerEvent) => void;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
-  private readonly onActivityBound: () => void;
 
   constructor(root: HTMLElement, host: LectureHost) {
     this.host = host;
 
     this.bar = document.createElement('div');
-    this.bar.className = 'lecture-bar';
+    this.bar.className = 'lecture-bar uk-glass uk-glass-pill uk-auto-hide';
     this.bar.hidden = true;
     this.bar.setAttribute('role', 'toolbar');
     this.bar.setAttribute('aria-label', 'Lecture controls');
@@ -91,7 +89,7 @@ export class LectureController {
     `;
 
     this.eqCard = document.createElement('aside');
-    this.eqCard.className = 'lecture-eq';
+    this.eqCard.className = 'lecture-eq uk-glass uk-auto-hide';
     this.eqCard.hidden = true;
     this.eqCard.setAttribute('aria-label', 'Maxwell TMz discrete equations');
     this.eqCard.innerHTML = `
@@ -105,7 +103,7 @@ export class LectureController {
     `;
 
     this.scopeCard = document.createElement('aside');
-    this.scopeCard.className = 'lecture-scope';
+    this.scopeCard.className = 'lecture-scope uk-glass';
     this.scopeCard.hidden = true;
     this.scopeCard.setAttribute('aria-label', 'Field probe traces');
     this.scopeCard.innerHTML = `
@@ -181,17 +179,11 @@ export class LectureController {
     this.onPointerMoveBound = (e: PointerEvent) => this.handleHover(e);
     this.onPointerDownBound = (e: PointerEvent) => this.handleCanvasClick(e);
     this.onKeyDownBound = (e: KeyboardEvent) => this.handleKey(e);
-    this.onActivityBound = () => this.bumpIdle();
 
     const canvas = host.getCanvas();
     canvas.addEventListener('pointermove', this.onPointerMoveBound);
     canvas.addEventListener('pointerdown', this.onPointerDownBound, { capture: true });
     window.addEventListener('keydown', this.onKeyDownBound);
-    window.addEventListener('pointermove', this.onActivityBound, { passive: true });
-    window.addEventListener('pointerdown', this.onActivityBound, { passive: true });
-    window.addEventListener('keydown', this.onActivityBound, { passive: true });
-
-    this.bumpIdle();
   }
 
   isActive(): boolean {
@@ -295,24 +287,10 @@ export class LectureController {
     canvas.removeEventListener('pointermove', this.onPointerMoveBound);
     canvas.removeEventListener('pointerdown', this.onPointerDownBound, { capture: true });
     window.removeEventListener('keydown', this.onKeyDownBound);
-    window.removeEventListener('pointermove', this.onActivityBound);
-    window.removeEventListener('pointerdown', this.onActivityBound);
-    window.removeEventListener('keydown', this.onActivityBound);
-    window.clearTimeout(this.idleTimer);
-    document.body.classList.remove('lecture-mode', 'ui-idle');
+    document.body.classList.remove('lecture-mode');
     this.bar.remove();
     this.eqCard.remove();
     this.scopeCard.remove();
-  }
-
-  private bumpIdle() {
-    document.body.classList.remove('ui-idle');
-    window.clearTimeout(this.idleTimer);
-    this.idleTimer = window.setTimeout(() => {
-      if (!this.host.isPaused()) {
-        document.body.classList.add('ui-idle');
-      }
-    }, 3500);
   }
 
   private handleKey(e: KeyboardEvent) {

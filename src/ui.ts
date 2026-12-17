@@ -90,11 +90,15 @@ export interface StartAppOptions {
   onStatus?: (status: string) => void;
   /** Called whenever paused state changes (e.g. via Space or toolbar). */
   onPauseChange?: (paused: boolean) => void;
+  /** Called whenever Lecture Mode toggles (e.g. via L or lecture bar). */
+  onLectureChange?: (active: boolean) => void;
 }
 
 export interface StartAppHandle {
   togglePause: () => boolean;
   isPaused: () => boolean;
+  toggleLectureMode: () => boolean;
+  isLectureMode: () => boolean;
   copyShareLink: () => Promise<boolean>;
   dispose: () => void;
 }
@@ -699,8 +703,7 @@ export async function startApp(
     void copyShareLink().then((ok) => {
       toast(ui, ok ? 'Link copied' : 'Link is in the address bar');
     });
-  };
-  ui.copy.addEventListener('click', copyShareLink);
+  });
   ui.lecture.addEventListener('click', () => lectureCtrl.toggle());
 
   const onWindowKeyDown = (e: KeyboardEvent) => {
@@ -1172,9 +1175,7 @@ export async function startApp(
     getCanvas: () => canvas,
     isPaused: () => paused,
     setPaused: (next) => {
-      paused = next;
-      ui.pause.textContent = paused ? 'Play' : 'Pause';
-      ui.pause.setAttribute('aria-pressed', paused ? 'true' : 'false');
+      setPausedState(next);
     },
     stepOnce: () => {
       backend.step(1);
@@ -1195,6 +1196,7 @@ export async function startApp(
     requestOverlayRedraw: drawOverlay,
     onLectureChange: (active) => {
       ui.lecture.setAttribute('aria-pressed', active ? 'true' : 'false');
+      options.onLectureChange?.(active);
       layoutCanvas();
       scheduleHash();
     },
@@ -1290,6 +1292,11 @@ export async function startApp(
       return paused;
     },
     isPaused: () => paused,
+    toggleLectureMode() {
+      lectureCtrl.toggle();
+      return lectureCtrl.isActive();
+    },
+    isLectureMode: () => lectureCtrl.isActive(),
     copyShareLink,
     dispose() {
       disposed = true;
@@ -1298,6 +1305,8 @@ export async function startApp(
       window.clearTimeout(textTimer);
       window.removeEventListener('resize', layoutCanvas);
       window.removeEventListener('keydown', onWindowKeyDown);
+      beamCtrl.dispose();
+      lectureCtrl.dispose();
       backend.dispose();
     },
   };
