@@ -156,16 +156,15 @@ void main() {
     if (kind != 1u && uNSources > 0) {
       vec2 cell = vec2(float(x), float(y));
       for (int s = 0; s < ${MAX_SOURCES}; s++) {
-        if (s < uNSources) {
-          vec4 a = texelFetch(uSrc, ivec2(s, 0), 0);
-          vec4 b = texelFetch(uSrc, ivec2(s, 1), 0);
+        if (s >= uNSources) break;
+        vec4 a = texelFetch(uSrc, ivec2(s, 0), 0);
+        vec4 b = texelFetch(uSrc, ivec2(s, 1), 0);
+        bool hit = a.r > 1.5
+          ? (distToSeg(cell, b.xy, b.zw) <= ${LINE_HIT})
+          : (x == nearestCell(b.x) && y == nearestCell(b.y));
+        if (hit) {
           vec4 c = texelFetch(uSrc, ivec2(s, 2), 0);
-          float wave = waveform(a.r, a.b, a.a, c.r, c.g);
-          if (a.r > 1.5) {
-            if (distToSeg(cell, b.xy, b.zw) <= ${LINE_HIT}) value += a.g * wave;
-          } else if (x == nearestCell(b.x) && y == nearestCell(b.y)) {
-            value += a.g * wave;
-          }
+          value += a.g * waveform(a.r, a.b, a.a, c.r, c.g);
         }
       }
     } else if (kind == 1u) {

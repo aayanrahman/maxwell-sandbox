@@ -69,7 +69,7 @@ export function arrayPhase(y: number, y0: number, steerDeg: number, cellsPerLamb
 export function packMaterial(kind: number, epsR = 1, sigma = 0): number {
   const milli = Math.max(0, Math.min(65535, Math.round(epsR * 1000)));
   const sig = Math.max(0, Math.min(255, Math.round(sigma * 200)));
-  return (kind & 0xff) | (milli << 8) | (sig << 24);
+  return ((kind & 0xff) | (milli << 8) | (sig << 24)) >>> 0;
 }
 
 export function unpackMaterial(word: number): { kind: number; epsR: number; sigma: number } {

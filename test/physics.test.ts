@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decodeScene, encodeScene } from '../src/codec';
 import { glyphRows } from '../src/glyph';
+import { energyExposure, ezExposure } from '../src/metrics';
 import { pmlFor, presetDoubleSlit, presetText, presetWifi, rasterize, sourcesFromScene } from '../src/scene';
 import { CpuSim, measureDielectricSpeed, measurePulseSpeed, measureReflection } from '../src/sim/cpu';
 import {
@@ -28,6 +29,11 @@ describe('units', () => {
     const lossy = caCb(packMaterial(MAT_DIELECTRIC, 4, 0.2));
     expect(lossy.ca).toBeLessThan(1);
     expect(lossy.cb).toBeLessThan(0.125);
+    const highLoss = packMaterial(MAT_DIELECTRIC, 4, 0.8);
+    expect(highLoss).toBeGreaterThanOrEqual(0);
+    const arr = new Uint32Array([highLoss]);
+    expect(arr[0]).toBe(highLoss);
+    expect(unpackMaterial(highLoss).sigma).toBeCloseTo(0.8, 2);
     expect(caCb(packMaterial(MAT_PEC)).cb).toBe(0);
     expect(caCb(0)).toEqual({ ca: 1, cb: DT });
   });
@@ -254,5 +260,51 @@ describe('time reversal', () => {
     sim.stepBackward(4);
     expect(sim.time).toBe(0);
     expect(sim.ez.every((v) => v === 0)).toBe(true);
+  });
+
+  it('remains bounded without NaN/Inf when rewinding through lossy walls', () => {
+    const sim = new CpuSim(128, 128, { pml: 16 });
+    const concrete = packMaterial(MAT_DIELECTRIC, 5.5, 0.25);
+    for (let j = 40; j < 88; j++) {
+      for (let i = 56; i < 68; i++) sim.material[sim.idx(i, j)] = concrete;
+    }
+    sim.sources = [
+      { id: 1, kind: 0, x: 42, y: 64, x2: 42, y2: 64, amplitude: 0.5, omega: 0.22, phase: 0, t0: 0, tau: 6 },
+    ];
+    sim.step(600);
+    let forwardPeak = 0;
+    for (let i = 0; i < sim.ez.length; i++) forwardPeak = Math.max(forwardPeak, Math.abs(sim.ez[i]));
+    expect(forwardPeak).toBeGreaterThan(0.05);
+
+    sim.stepBackward(600);
+    let backwardPeak = 0;
+    for (let i = 0; i < sim.ez.length; i++) {
+      const v = sim.ez[i];
+      expect(Number.isFinite(v)).toBe(true);
+      backwardPeak = Math.max(backwardPeak, Math.abs(v));
+    }
+    expect(backwardPeak).toBeLessThan(forwardPeak * 2);
+  });
+});
+
+describe('exposure metrics', () => {
+  it('computes finite exposure windows on large grids', () => {
+    const w = 128;
+    const h = 128;
+    const ez = new Float32Array(w * h);
+    const energy = new Float32Array(w * h);
+    for (let i = 0; i < ez.length; i++) {
+      const v = Math.sin(i * 0.13) * 0.4;
+      ez[i] = v;
+      energy[i] = v * v;
+    }
+    const gEz = ezExposure(ez, w, h, 16);
+    const win = energyExposure(energy, w, h, 16);
+    expect(Number.isFinite(gEz)).toBe(true);
+    expect(gEz).toBeGreaterThan(0.35);
+    expect(gEz).toBeLessThanOrEqual(0.41);
+    expect(Number.isFinite(win.lo)).toBe(true);
+    expect(Number.isFinite(win.hi)).toBe(true);
+    expect(win.hi).toBeGreaterThan(win.lo);
   });
 });
